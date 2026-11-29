@@ -1,32 +1,46 @@
+// Tote Scanner — Google Apps Script backend
 // Paste into the Google Sheet: Extensions → Apps Script.
-// After saving: Deploy → Manage deployments → Edit → Version: "New version" → Deploy
-// (this keeps the same /exec URL).
+// After saving: Deploy → Manage deployments → ✏️ Edit → Version: "New version" → Deploy
+// (editing the existing deployment keeps the same /exec URL).
+//
+// First admin: reload the sheet, then use the menu  Tote Scanner → Create admin user.
 
-var SHEET_NAME = "Scans";
+var SCANS = "Scans";
+var USERS = "Users";
+var SESSIONS = "Sessions";
+
+var SCAN_HEADERS = ["Barcode", "Received", "Scanned", "Device", "User", "Latitude", "Longitude", "Accuracy (m)", "Map"];
+var USER_HEADERS = ["Username", "Name", "Role", "Active", "Salt", "Hash", "Created"];
+var SESSION_HEADERS = ["TokenHash", "Username", "Created", "LastSeen", "Device"];
+
+var SESSION_DAYS = 365;      // how long a phone stays signed in
+var MAX_FAILED_LOGINS = 5;   // then locked for 15 minutes
+var HASH_ROUNDS = 500;
+
+// ============ Web app entry points ============
 
 function doPost(e) {
-  var lock = LockService.getScriptLock();
-  lock.waitLock(10000); // two phones scanning at once won't overwrite each other
-
+  var data;
   try {
-    var data = JSON.parse(e.postData.contents);
-    if (!data.barcode) return json_({ ok: false, error: "missing barcode" });
-
-    // If the phone resends a scan after a dropped connection, don't add it twice
-    var cache = CacheService.getScriptCache();
-    if (data.id && cache.get(data.id)) return json_({ ok: true, duplicate: true });
-
-    getSheet_().appendRow([
-      "'" + data.barcode,                               // apostrophe keeps leading zeros
-      new Date(),                                       // time received
-      data.scannedAt ? new Date(data.scannedAt) : "",   // time scanned on the phone
-      data.device || ""
-    ]);
-
-    if (data.id) cache.put(data.id, "1", 21600); // remember for 6 hours
-    return json_({ ok: true });
+    data = JSON.parse(e.postData.contents);
   } catch (err) {
-    return json_({ ok: false, error: String(err) });
+    return json_({ ok: false, error: "bad request" });
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    switch (data.action) {
+      case "login":     return json_(login_(data));
+      case "logout":    return json_(logout_(data));
+      case "me":        return json_(me_(data));
+      case "scan":      return json_(scan_(data));
+      case "listUsers": return json_(listUsers_(data));
+      case "saveUser":  return json_(saveUser_(data));
+      default:          return json_({ ok: false, error: "unknown action" });
+    }
+  } catch (err) {
+    return json_({ ok: false, error: String(err && err.message || err) });
   } finally {
     lock.releaseLock();
   }
@@ -37,25 +51,285 @@ function doGet() {
   return json_({ ok: true, status: "tote-scanner running" });
 }
 
-function getSheet_() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(SHEET_NAME);
-  if (!sheet) {
-    // New spreadsheet: reuse the first tab if it's empty, otherwise add a new tab
-    var first = ss.getSheets()[0];
-    if (first.getLastRow() === 0) {
-      sheet = first;
-      sheet.setName(SHEET_NAME);
-    } else {
-      sheet = ss.insertSheet(SHEET_NAME);
+// ============ Actions ============
+
+function login_(data) {
+  var username = normUser_(data.username);
+  var password = String(data.password || "");
+  if (!username || !password) return { ok: false, error: "יש להזין שם משתמש וסיסמה" };
+
+  var cache = CacheService.getScriptCache();
+  var failKey = "fail:" + username;
+  var fails = Number(cache.get(failKey) || 0);
+  if (fails >= MAX_FAILED_LOGINS) return { ok: false, error: "יותר מדי ניסיונות. נסו שוב בעוד 15 דקות" };
+
+  var u = findUser_(username);
+  if (!u || hash_(u.salt, password) !== u.hash) {
+    cache.put(failKey, String(fails + 1), 900);
+    return { ok: false, error: "שם משתמש או סיסמה שגויים" };
+  }
+  if (!u.active) return { ok: false, error: "המשתמש מושבת. פנו למנהל" };
+  cache.remove(failKey);
+
+  var token = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "");
+  var now = new Date();
+  sheet_(SESSIONS, SESSION_HEADERS).appendRow([sha_(token), username, now, now, String(data.device || "")]);
+  return { ok: true, token: token, user: publicUser_(u) };
+}
+
+function logout_(data) {
+  if (data.token) deleteSessions_(function (row) { return row[0] === sha_(data.token); });
+  return { ok: true };
+}
+
+function me_(data) {
+  var auth = auth_(data, true);
+  if (!auth) return { ok: false, auth: false };
+  return { ok: true, user: publicUser_(auth.user) };
+}
+
+function scan_(data) {
+  var auth = auth_(data);
+  if (!auth) return { ok: false, auth: false };
+  if (!data.barcode) return { ok: false, error: "missing barcode" };
+
+  // If the phone resends a scan after a dropped connection, don't add it twice
+  var cache = CacheService.getScriptCache();
+  if (data.id && cache.get("scan:" + data.id)) return { ok: true, duplicate: true };
+
+  var lat = num_(data.lat), lng = num_(data.lng), acc = num_(data.acc);
+  var hasLoc = lat !== "" && lng !== "";
+  sheet_(SCANS, SCAN_HEADERS).appendRow([
+    "'" + data.barcode,                               // apostrophe keeps leading zeros
+    new Date(),                                       // time received
+    data.scannedAt ? new Date(data.scannedAt) : "",   // time scanned on the phone
+    data.device || "",
+    auth.user.username,
+    lat,
+    lng,
+    acc === "" ? "" : Math.round(acc),
+    hasLoc ? "https://maps.google.com/?q=" + lat + "," + lng : ""
+  ]);
+
+  if (data.id) cache.put("scan:" + data.id, "1", 21600); // remember for 6 hours
+  return { ok: true };
+}
+
+function listUsers_(data) {
+  var auth = auth_(data);
+  if (!auth) return { ok: false, auth: false };
+  if (auth.user.role !== "admin") return { ok: false, error: "אין הרשאת מנהל" };
+
+  var lastSeen = {};
+  readRows_(SESSIONS, SESSION_HEADERS).forEach(function (r) {
+    var t = r.values[3] instanceof Date ? r.values[3].getTime() : 0;
+    if (!lastSeen[r.values[1]] || t > lastSeen[r.values[1]]) lastSeen[r.values[1]] = t;
+  });
+
+  var users = readRows_(USERS, USER_HEADERS).map(function (r) {
+    var u = rowToUser_(r.values);
+    var p = publicUser_(u);
+    p.active = u.active;
+    p.lastSeen = lastSeen[u.username] ? new Date(lastSeen[u.username]).toISOString() : "";
+    return p;
+  });
+  return { ok: true, users: users, me: auth.user.username };
+}
+
+function saveUser_(data) {
+  var auth = auth_(data);
+  if (!auth) return { ok: false, auth: false };
+  if (auth.user.role !== "admin") return { ok: false, error: "אין הרשאת מנהל" };
+
+  var u = data.user || {};
+  var username = normUser_(u.username);
+  if (!/^[a-z0-9._-]{2,30}$/.test(username)) {
+    return { ok: false, error: "שם משתמש: 2–30 תווים, אותיות באנגלית, מספרים, . _ -" };
+  }
+  var role = u.role === "admin" ? "admin" : "user";
+  var active = u.active !== false;
+  var password = String(u.password || "");
+  if (password && password.length < 4) return { ok: false, error: "סיסמה: לפחות 4 תווים" };
+
+  if (username === auth.user.username && (role !== "admin" || !active)) {
+    return { ok: false, error: "לא ניתן להסיר הרשאת מנהל או להשבית את המשתמש שלך" };
+  }
+
+  var result = upsertUser_(username, String(u.name || "").trim(), role, active, password, !!u.isNew);
+  if (!result.ok) return result;
+
+  // Disabling a user or resetting their password signs them out everywhere
+  if (!active || password) {
+    deleteSessions_(function (row) { return row[1] === username; });
+  }
+  return { ok: true };
+}
+
+// ============ Users & sessions ============
+
+function auth_(data, touch) {
+  if (!data.token) return null;
+  var th = sha_(data.token);
+  var rows = readRows_(SESSIONS, SESSION_HEADERS);
+  for (var i = 0; i < rows.length; i++) {
+    var v = rows[i].values;
+    if (v[0] !== th) continue;
+    var created = v[2] instanceof Date ? v[2].getTime() : 0;
+    if (Date.now() - created > SESSION_DAYS * 86400000) return null;
+    var user = findUser_(v[1]);
+    if (!user || !user.active) return null;
+    if (touch) sheet_(SESSIONS, SESSION_HEADERS).getRange(rows[i].row, 4).setValue(new Date());
+    return { user: user };
+  }
+  return null;
+}
+
+function upsertUser_(username, name, role, active, password, mustBeNew) {
+  var sheet = sheet_(USERS, USER_HEADERS);
+  var rows = readRows_(USERS, USER_HEADERS);
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].values[0] !== username) continue;
+    if (mustBeNew) return { ok: false, error: "שם המשתמש כבר קיים" };
+    var row = rows[i].row;
+    sheet.getRange(row, 2, 1, 3).setValues([[name, role, active]]);
+    if (password) {
+      var salt = Utilities.getUuid();
+      sheet.getRange(row, 5, 1, 2).setValues([[salt, hash_(salt, password)]]);
     }
-    sheet.appendRow(["Barcode", "Received", "Scanned", "Device"]);
+    return { ok: true };
+  }
+  if (!password) return { ok: false, error: "למשתמש חדש חובה להגדיר סיסמה" };
+  var s = Utilities.getUuid();
+  sheet.appendRow([username, name, role, active, s, hash_(s, password), new Date()]);
+  return { ok: true };
+}
+
+function findUser_(username) {
+  var rows = readRows_(USERS, USER_HEADERS);
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].values[0] === username) return rowToUser_(rows[i].values);
+  }
+  return null;
+}
+
+function rowToUser_(v) {
+  return {
+    username: String(v[0]),
+    name: String(v[1] || ""),
+    role: v[2] === "admin" ? "admin" : "user",
+    active: v[3] === true || String(v[3]).toUpperCase() === "TRUE",
+    salt: String(v[4]),
+    hash: String(v[5])
+  };
+}
+
+function publicUser_(u) {
+  return { username: u.username, name: u.name || u.username, role: u.role };
+}
+
+function deleteSessions_(match) {
+  var sheet = sheet_(SESSIONS, SESSION_HEADERS);
+  var rows = readRows_(SESSIONS, SESSION_HEADERS);
+  for (var i = rows.length - 1; i >= 0; i--) {
+    if (match(rows[i].values)) sheet.deleteRow(rows[i].row);
+  }
+}
+
+// ============ Sheet helpers ============
+
+function sheet_(name, headers) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    var first = ss.getSheets()[0];
+    if (name === SCANS && first.getLastRow() === 0) {
+      sheet = first.setName(name);       // reuse an empty first tab
+    } else {
+      sheet = ss.insertSheet(name);
+    }
+  }
+  // Make sure the header row is complete (older versions had fewer columns)
+  var current = sheet.getLastColumn() ? sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0] : [];
+  if (current.length < headers.length || current[0] !== headers[0]) {
+    if (sheet.getLastRow() === 0) sheet.appendRow(headers);
+    else if (current[0] === headers[0]) sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    else { sheet.insertRowBefore(1); sheet.getRange(1, 1, 1, headers.length).setValues([headers]); }
     sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold");
   }
   return sheet;
+}
+
+function readRows_(name, headers) {
+  var sheet = sheet_(name, headers);
+  var last = sheet.getLastRow();
+  if (last < 2) return [];
+  var values = sheet.getRange(2, 1, last - 1, headers.length).getValues();
+  var out = [];
+  for (var i = 0; i < values.length; i++) {
+    if (values[i][0] !== "") out.push({ row: i + 2, values: values[i] });
+  }
+  return out;
+}
+
+// ============ Utilities ============
+
+function hash_(salt, password) {
+  var h = password;
+  for (var i = 0; i < HASH_ROUNDS; i++) {
+    h = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + h, Utilities.Charset.UTF_8));
+  }
+  return h;
+}
+
+function sha_(text) {
+  return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(text), Utilities.Charset.UTF_8));
+}
+
+function normUser_(s) {
+  return String(s || "").trim().toLowerCase();
+}
+
+function num_(x) {
+  var n = Number(x);
+  return x === null || x === undefined || x === "" || isNaN(n) ? "" : n;
 }
 
 function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+// ============ Sheet menu: create the first admin ============
+
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu("Tote Scanner")
+    .addItem("Create admin user", "createAdmin")
+    .addToUi();
+}
+
+function createAdmin() {
+  var ui = SpreadsheetApp.getUi();
+  var r1 = ui.prompt("Create admin", "Username (English letters / numbers):", ui.ButtonSet.OK_CANCEL);
+  if (r1.getSelectedButton() !== ui.Button.OK) return;
+  var username = normUser_(r1.getResponseText());
+  if (!/^[a-z0-9._-]{2,30}$/.test(username)) { ui.alert("Invalid username"); return; }
+
+  var r2 = ui.prompt("Create admin", "Password (at least 4 characters):", ui.ButtonSet.OK_CANCEL);
+  if (r2.getSelectedButton() !== ui.Button.OK) return;
+  var password = r2.getResponseText();
+  if (password.length < 4) { ui.alert("Password too short"); return; }
+
+  var r3 = ui.prompt("Create admin", "Display name (optional):", ui.ButtonSet.OK_CANCEL);
+  if (r3.getSelectedButton() !== ui.Button.OK) return;
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    upsertUser_(username, r3.getResponseText().trim(), "admin", true, password, false);
+  } finally {
+    lock.releaseLock();
+  }
+  ui.alert("Admin \"" + username + "\" is ready. Sign in to the app with it.");
 }

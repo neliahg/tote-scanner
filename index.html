@@ -7,55 +7,217 @@
 <!-- Pinned version so a library update can't break the app -->
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <style>
-body{font-family:Arial,sans-serif;text-align:center;margin:0;background:#f5f5f5;direction:rtl}
-header{background:#1e1e1e;color:#fff;padding:15px;font-size:24px}
+*{box-sizing:border-box}
+body{font-family:Arial,sans-serif;text-align:center;margin:0;background:#f5f5f5;direction:rtl;color:#222}
+header{background:#1e1e1e;color:#fff;padding:12px 15px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+header h1{font-size:20px;margin:0;white-space:nowrap}
+#userBar{display:flex;align-items:center;gap:8px;font-size:14px}
+#userBar button{background:#444;color:#fff;border:0;border-radius:6px;padding:7px 10px;font-size:14px}
+.hidden{display:none !important}
+button{font-family:inherit;cursor:pointer}
+.btn{font-size:20px;padding:13px 26px;border:0;border-radius:8px;background:#1e7e34;color:#fff}
+.btn:disabled{opacity:.6}
+.btn.secondary{background:#555}
+.card{background:#fff;border-radius:8px;padding:16px;margin:16px auto;max-width:420px;text-align:right;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+label{display:block;font-size:14px;color:#555;margin:10px 0 4px}
+input,select{width:100%;font-size:18px;padding:10px;border:1px solid #ccc;border-radius:6px;font-family:inherit}
+input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
+.error{color:#c00;min-height:20px;margin-top:10px;font-size:15px}
+
+/* Scanner */
 #counter{font-size:50px;font-weight:bold;margin:10px}
-#last{font-size:28px;margin:10px;color:#333;min-height:34px}
-#reader{width:320px;max-width:95vw;margin:auto}
-#startBtn{font-size:22px;padding:14px 30px;margin:20px;border:0;border-radius:8px;background:#1e7e34;color:#fff}
-#sync{font-size:15px;margin:6px;color:#666}
+#last{font-size:28px;margin:10px;color:#333;min-height:34px;word-break:break-all}
+#status{font-size:14px;color:#666;margin:4px;display:flex;justify-content:center;gap:14px;flex-wrap:wrap}
 #sync.pending{color:#b36b00}
 #sync.error{color:#c00}
+#reader{width:320px;max-width:95vw;margin:auto}
+#startBtn{margin:20px}
 #log{margin:20px;max-height:300px;overflow:auto;background:#fff;padding:10px;border-radius:5px}
-.scan{padding:6px;border-bottom:1px solid #eee;font-size:18px;display:flex;justify-content:space-between}
-.scan .st{font-size:14px}
+.scan{padding:6px;border-bottom:1px solid #eee;font-size:18px;display:flex;justify-content:space-between;gap:8px}
+.scan .st{font-size:14px;white-space:nowrap}
 .flash{animation:flash .4s}
 @keyframes flash{from{background:#b6f2c2}to{background:transparent}}
+
+/* Admin */
+.user-card .row{display:flex;gap:10px;align-items:center}
+.user-card .row > *{flex:1}
+.user-card h3{margin:0 0 4px;font-size:18px;direction:ltr;text-align:right}
+.user-card .meta{font-size:13px;color:#777}
+.user-card.inactive{opacity:.6}
+.user-card .actions{margin-top:12px;display:flex;gap:8px;align-items:center}
+.user-card .actions .btn{font-size:16px;padding:9px 18px}
+.saved{color:#1e7e34;font-size:14px}
 </style>
 </head>
 <body>
-<header>סורק קופסאות</header>
-<div id="counter">0</div>
-<div id="last">מוכן לסריקה</div>
-<div id="sync"></div>
-<button id="startBtn">התחל סריקה</button>
-<div id="reader"></div>
-<div id="log"></div>
+<header>
+  <h1>סורק קופסאות</h1>
+  <div id="userBar" class="hidden">
+    <span id="userName"></span>
+    <button id="adminBtn" class="hidden">משתמשים</button>
+    <button id="logoutBtn">התנתק</button>
+  </div>
+</header>
+
+<!-- ===== Login ===== -->
+<section id="loginView" class="hidden">
+  <form id="loginForm" class="card">
+    <h2 style="margin-top:0">כניסה</h2>
+    <label for="loginUser">שם משתמש</label>
+    <input id="loginUser" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" dir="ltr" required>
+    <label for="loginPass">סיסמה</label>
+    <input id="loginPass" type="password" autocomplete="current-password" dir="ltr" required>
+    <div class="error" id="loginError"></div>
+    <button class="btn" id="loginBtn" type="submit" style="width:100%;margin-top:6px">כניסה</button>
+  </form>
+</section>
+
+<!-- ===== Scanner ===== -->
+<section id="scanView" class="hidden">
+  <div id="counter">0</div>
+  <div id="last">מוכן לסריקה</div>
+  <div id="status"><span id="sync"></span><span id="geo"></span></div>
+  <button class="btn" id="startBtn">התחל סריקה</button>
+  <div id="reader"></div>
+  <div id="log"></div>
+</section>
+
+<!-- ===== Admin ===== -->
+<section id="adminView" class="hidden">
+  <div class="card" style="text-align:center">
+    <button class="btn secondary" id="backBtn">חזרה לסריקה</button>
+  </div>
+  <form id="newUserForm" class="card">
+    <h2 style="margin-top:0">משתמש חדש</h2>
+    <label>שם משתמש (באנגלית)</label>
+    <input name="username" dir="ltr" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+    <label>שם לתצוגה</label>
+    <input name="name">
+    <label>סיסמה</label>
+    <input name="password" type="text" dir="ltr" autocomplete="new-password" required>
+    <label>הרשאה</label>
+    <select name="role"><option value="user">סורק</option><option value="admin">מנהל</option></select>
+    <div class="error"></div>
+    <button class="btn" type="submit" style="width:100%">הוספה</button>
+  </form>
+  <div id="userList"></div>
+</section>
 
 <script>
 // ===== Settings =====
 // Google Apps Script web app URL (Deploy → Web app → /exec)
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzTYkejK47Klf16oJzlOgQ4a8nmoz-VLbdbJ2FAVrGb3sXDUauM2bU6kLtXxL2mDH3_/exec";
-const COOLDOWN_MS = 500;      // minimum gap between two scans
-const RETRY_MS = 10000;       // how often to retry unsent scans
-const QUEUE_KEY = "toteScanner.queue";
+const COOLDOWN_MS = 500;        // minimum gap between two scans
+const RETRY_MS = 10000;         // how often to retry unsent scans
+const GEO_MAX_AGE_MS = 120000;  // a location older than this isn't attached to a scan
+const SESSION_KEY = "toteScanner.session";
 const DEVICE_KEY = "toteScanner.device";
+const QUEUE_PREFIX = "toteScanner.queue.";   // one queue per user
 
-// ===== Safe storage (unsent scans survive a page reload) =====
+// ===== Safe storage =====
 function load(key, fallback){ try{ const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback }catch(e){ return fallback } }
 function save(key, value){ try{ localStorage.setItem(key, JSON.stringify(value)) }catch(e){} }
+function remove(key){ try{ localStorage.removeItem(key) }catch(e){} }
+const $ = id => document.getElementById(id);
 
-let queue = load(QUEUE_KEY, []);
+let session = load(SESSION_KEY, null);   // {token, user:{username,name,role}}
 let deviceId = load(DEVICE_KEY, null);
 if(!deviceId){ deviceId = "dev-" + Math.random().toString(36).slice(2,8); save(DEVICE_KEY, deviceId) }
 
-let lastScan = "";
-let scanCooldown = false;
-let count = 0;
-let sending = false;
-
-// ===== Beep generated in the browser (no external sound file) =====
+let queue = [];
+let lastScan = "", scanCooldown = false, count = 0, sending = false;
+let scanner = null, scanning = false;
+let geoWatch = null, lastFix = null;
 let audioCtx = null;
+
+// ===== Server calls =====
+class AuthError extends Error {}
+async function api(action, payload = {}){
+  // text/plain avoids a CORS preflight, which Apps Script doesn't support
+  const res = await fetch(SCRIPT_URL, {
+    method:"POST",
+    headers:{ "Content-Type":"text/plain;charset=utf-8" },
+    body: JSON.stringify(Object.assign({ action, token: session && session.token, device: deviceId }, payload))
+  });
+  const data = await res.json();
+  if(data.auth === false) throw new AuthError("auth");
+  return data;
+}
+
+// ===== Screens =====
+function show(view){
+  ["loginView","scanView","adminView"].forEach(v => $(v).classList.toggle("hidden", v !== view));
+  const loggedIn = !!session;
+  $("userBar").classList.toggle("hidden", !loggedIn);
+  if(loggedIn){
+    $("userName").textContent = session.user.name || session.user.username;
+    $("adminBtn").classList.toggle("hidden", session.user.role !== "admin" || view === "adminView");
+  }
+}
+
+function startApp(){
+  queue = load(QUEUE_PREFIX + session.user.username, []);
+  $("log").innerHTML = "";
+  queue.forEach(logScan);
+  updateSyncStatus();
+  show("scanView");
+  sendQueue();
+}
+
+// ===== Login / logout =====
+$("loginForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const btn = $("loginBtn");
+  $("loginError").textContent = "";
+  btn.disabled = true; btn.textContent = "מתחבר...";
+  try{
+    const data = await api("login", { username: $("loginUser").value, password: $("loginPass").value });
+    if(!data.ok){ $("loginError").textContent = data.error || "שגיאה בכניסה"; return }
+    session = { token: data.token, user: data.user };
+    save(SESSION_KEY, session);
+    $("loginPass").value = "";
+    startApp();
+  }catch(err){
+    $("loginError").textContent = navigator.onLine ? "שגיאה בחיבור לשרת" : "אין חיבור לרשת";
+  }finally{
+    btn.disabled = false; btn.textContent = "כניסה";
+  }
+});
+
+async function stopScanner(){
+  if(scanner && scanning){ try{ await scanner.stop() }catch(e){} }
+  scanning = false;
+  if(geoWatch !== null){ navigator.geolocation.clearWatch(geoWatch); geoWatch = null }
+  $("startBtn").classList.remove("hidden");
+  $("startBtn").disabled = false;
+  $("startBtn").textContent = "התחל סריקה";
+  $("geo").textContent = "";
+}
+
+function endSession(message){
+  stopScanner();
+  session = null;
+  remove(SESSION_KEY);
+  queue = [];
+  count = 0; lastScan = "";
+  $("counter").textContent = "0";
+  $("last").textContent = "מוכן לסריקה";
+  $("loginError").textContent = message || "";
+  show("loginView");
+}
+
+$("logoutBtn").addEventListener("click", async () => {
+  if(queue.length && !confirm(queue.length + " סריקות עדיין לא נשלחו. הן יישלחו בכניסה הבאה של משתמש זה בטלפון הזה. להתנתק?")) return;
+  if(!queue.length){ try{ await api("logout") }catch(e){} }  // keep the session alive server-side while scans are pending
+  endSession();
+});
+
+// Server says the session is no longer valid (disabled, password reset, expired)
+function onAuthLost(){
+  endSession("החיבור פג. יש להיכנס מחדש");
+}
+
+// ===== Beep generated in the browser =====
 function beep(){
   if(!audioCtx) return;
   const o = audioCtx.createOscillator(), g = audioCtx.createGain();
@@ -65,6 +227,25 @@ function beep(){
   if(navigator.vibrate) navigator.vibrate(80);
 }
 
+// ===== Location =====
+function startGeo(){
+  if(!("geolocation" in navigator)){ $("geo").textContent = "📍 מיקום לא נתמך"; return }
+  $("geo").textContent = "📍 מאתר מיקום...";
+  geoWatch = navigator.geolocation.watchPosition(
+    pos => {
+      lastFix = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy, t: Date.now() };
+      $("geo").textContent = "📍 דיוק ±" + Math.round(pos.coords.accuracy) + " מ'";
+    },
+    err => {
+      $("geo").textContent = err.code === 1 ? "📍 אין הרשאת מיקום" : "📍 מיקום לא זמין";
+    },
+    { enableHighAccuracy: true, maximumAge: 30000, timeout: 30000 }
+  );
+}
+function currentFix(){
+  return lastFix && Date.now() - lastFix.t < GEO_MAX_AGE_MS ? lastFix : null;
+}
+
 // ===== Log =====
 const statusText = { pending:"⏳", sent:"✓", error:"⚠" };
 function logScan(item){
@@ -72,44 +253,42 @@ function logScan(item){
   div.className = "scan flash";
   div.id = "s-" + item.id;
   const time = new Date(item.scannedAt).toLocaleTimeString("he-IL");
-  div.innerHTML = '<span></span><span class="st">' + statusText.pending + '</span>';
-  div.firstChild.textContent = item.barcode + " (" + time + ")";
-  document.getElementById("log").prepend(div);
+  const text = document.createElement("span");
+  text.textContent = item.barcode + " (" + time + ")";
+  const st = document.createElement("span");
+  st.className = "st";
+  st.textContent = (item.lat !== undefined ? "📍 " : "") + statusText.pending;
+  div.append(text, st);
+  $("log").prepend(div);
 }
 function markRow(id, state){
-  const row = document.getElementById("s-" + id);
-  if(row) row.querySelector(".st").textContent = statusText[state];
+  const row = $("s-" + id);
+  if(row){ const st = row.querySelector(".st"); st.textContent = st.textContent.replace(/[⏳✓⚠]/, statusText[state]) }
 }
 function updateSyncStatus(errorMsg){
-  const el = document.getElementById("sync");
-  if(errorMsg){ el.className = "error"; el.textContent = errorMsg + " — ממתינים לשליחה: " + queue.length; return }
+  const el = $("sync");
+  if(errorMsg){ el.className = "error"; el.textContent = errorMsg + " — ממתינים: " + queue.length; return }
   if(queue.length){ el.className = "pending"; el.textContent = "ממתינים לשליחה: " + queue.length }
-  else { el.className = ""; el.textContent = "כל הסריקות נשמרו בגיליון" }
+  else { el.className = ""; el.textContent = "✓ הכל נשמר" }
 }
 
-// ===== Send to Google Sheets =====
+// ===== Send scans to the sheet =====
 async function sendQueue(){
-  if(sending || !queue.length) return;
+  if(sending || !session || !queue.length) return;
   sending = true;
+  const owner = session.user.username;
   try{
-    while(queue.length){
+    while(queue.length && session && session.user.username === owner){
       const item = queue[0];
-      // text/plain avoids a CORS preflight, which Apps Script doesn't support
-      const res = await fetch(SCRIPT_URL, {
-        method:"POST",
-        headers:{ "Content-Type":"text/plain;charset=utf-8" },
-        body: JSON.stringify(item)
-      });
-      const text = await res.text();
-      let ok = res.ok;
-      try{ ok = JSON.parse(text).ok !== false }catch(e){ ok = res.ok && text.trim() === "ok" }
-      if(!ok) throw new Error("שגיאת שרת");
+      const data = await api("scan", item);
+      if(!data.ok) throw new Error(data.error || "server");
       queue.shift();
-      save(QUEUE_KEY, queue);
+      save(QUEUE_PREFIX + owner, queue);
       markRow(item.id, "sent");
     }
     updateSyncStatus();
   }catch(err){
+    if(err instanceof AuthError){ onAuthLost(); return }
     if(queue[0]) markRow(queue[0].id, "error");
     updateSyncStatus(navigator.onLine ? "שגיאה בשליחה" : "אין חיבור לרשת");
   }finally{
@@ -121,58 +300,158 @@ window.addEventListener("online", sendQueue);
 
 // ===== Scanning =====
 function onScanSuccess(decodedText){
-  if(scanCooldown) return;
+  if(scanCooldown || !session) return;
   if(decodedText === lastScan) return;   // same code twice in a row is ignored
   lastScan = decodedText;
   scanCooldown = true;
   setTimeout(() => { scanCooldown = false }, COOLDOWN_MS);
 
   count++;
-  document.getElementById("counter").innerText = count;
-  document.getElementById("last").innerText = decodedText;
+  $("counter").textContent = count;
+  $("last").textContent = decodedText;
   beep();
 
   const item = {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2,6),
     barcode: decodedText,
-    scannedAt: new Date().toISOString(),
-    device: deviceId
+    scannedAt: new Date().toISOString()
   };
+  const fix = currentFix();
+  if(fix){ item.lat = fix.lat; item.lng = fix.lng; item.acc = fix.acc }
+
   queue.push(item);
-  save(QUEUE_KEY, queue);
+  save(QUEUE_PREFIX + session.user.username, queue);
   logScan(item);
   updateSyncStatus();
   sendQueue();
 }
 
-// A tap is required before the camera and sound can start (especially on iPhone)
-document.getElementById("startBtn").addEventListener("click", async () => {
-  const btn = document.getElementById("startBtn");
+// A tap is required before the camera, sound and location can start (especially on iPhone)
+$("startBtn").addEventListener("click", async () => {
+  const btn = $("startBtn");
   try{
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     await audioCtx.resume();
   }catch(e){}
   btn.disabled = true;
   btn.textContent = "פותח מצלמה...";
-  const html5QrCode = new Html5Qrcode("reader");
+  startGeo();
+  scanner = scanner || new Html5Qrcode("reader");
   try{
-    await html5QrCode.start(
+    await scanner.start(
       { facingMode: "environment" },          // back camera
       { fps: 20, qrbox: { width: 250, height: 150 } },
       onScanSuccess
     );
-    btn.style.display = "none";
+    scanning = true;
+    btn.classList.add("hidden");
   }catch(err){
-    btn.disabled = false;
-    btn.textContent = "התחל סריקה";
+    stopScanner();
     alert("לא ניתן לפתוח את המצלמה. יש לאשר גישה למצלמה ולנסות שוב.");
   }
 });
 
-// Scans left over from a previous session
-queue.forEach(logScan);
-updateSyncStatus();
-sendQueue();
+// ===== Admin: manage users =====
+$("adminBtn").addEventListener("click", async () => {
+  await stopScanner();
+  show("adminView");
+  loadUsers();
+});
+$("backBtn").addEventListener("click", () => show("scanView"));
+
+async function loadUsers(){
+  const list = $("userList");
+  list.innerHTML = '<div class="card">טוען...</div>';
+  try{
+    const data = await api("listUsers");
+    if(!data.ok){ list.innerHTML = ""; list.append(msgCard(data.error)); return }
+    list.innerHTML = "";
+    data.users
+      .sort((a,b) => (b.active - a.active) || a.username.localeCompare(b.username))
+      .forEach(u => list.append(userCard(u, u.username === data.me)));
+  }catch(err){
+    if(err instanceof AuthError) return onAuthLost();
+    list.innerHTML = ""; list.append(msgCard("שגיאה בטעינת משתמשים"));
+  }
+}
+
+function msgCard(text){
+  const d = document.createElement("div"); d.className = "card"; d.textContent = text; return d;
+}
+
+function userCard(u, isMe){
+  const card = document.createElement("form");
+  card.className = "card user-card" + (u.active ? "" : " inactive");
+  const seen = u.lastSeen ? new Date(u.lastSeen).toLocaleString("he-IL") : "לא התחבר";
+  card.innerHTML = `
+    <h3></h3>
+    <div class="meta"></div>
+    <label>שם לתצוגה</label><input name="name">
+    <div class="row">
+      <div><label>הרשאה</label><select name="role"><option value="user">סורק</option><option value="admin">מנהל</option></select></div>
+      <div><label>פעיל<input type="checkbox" name="active"></label></div>
+    </div>
+    <label>סיסמה חדשה (ריק = ללא שינוי)</label><input name="password" type="text" dir="ltr" autocomplete="new-password">
+    <div class="error"></div>
+    <div class="actions"><button class="btn" type="submit">שמירה</button><span class="saved"></span></div>`;
+  card.querySelector("h3").textContent = u.username + (isMe ? " (אני)" : "");
+  card.querySelector(".meta").textContent = "כניסה אחרונה: " + seen;
+  card.elements.name.value = u.name === u.username ? "" : u.name;
+  card.elements.role.value = u.role;
+  card.elements.active.checked = u.active;
+  if(isMe){ card.elements.role.disabled = true; card.elements.active.disabled = true }
+
+  card.addEventListener("submit", async e => {
+    e.preventDefault();
+    const f = card.elements, err = card.querySelector(".error"), ok = card.querySelector(".saved");
+    err.textContent = ""; ok.textContent = "";
+    if(!isMe && !f.active.checked && u.active && !confirm("להשבית את " + u.username + "? המשתמש ינותק מכל המכשירים.")) return;
+    const res = await saveUser({
+      username: u.username, name: f.name.value, role: f.role.value,
+      active: f.active.checked, password: f.password.value
+    });
+    if(res.ok){ ok.textContent = "✓ נשמר"; f.password.value = ""; u.active = f.active.checked; card.classList.toggle("inactive", !u.active) }
+    else err.textContent = res.error;
+  });
+  return card;
+}
+
+$("newUserForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const form = e.target, f = form.elements, err = form.querySelector(".error");
+  err.textContent = "";
+  const res = await saveUser({
+    username: f.username.value, name: f.name.value, password: f.password.value,
+    role: f.role.value, active: true, isNew: true
+  });
+  if(res.ok){ form.reset(); loadUsers() }
+  else err.textContent = res.error;
+});
+
+async function saveUser(user){
+  try{
+    const data = await api("saveUser", { user });
+    return data.ok ? data : { ok:false, error: data.error || "שגיאה בשמירה" };
+  }catch(err){
+    if(err instanceof AuthError){ onAuthLost(); return { ok:false, error:"" } }
+    return { ok:false, error: "שגיאה בחיבור לשרת" };
+  }
+}
+
+// ===== Start =====
+if(session){
+  startApp();
+  // Refresh name/role in the background; if offline, keep working with the saved login
+  api("me").then(data => {
+    if(data.ok && session){
+      session.user = data.user;
+      save(SESSION_KEY, session);
+      show($("adminView").classList.contains("hidden") ? "scanView" : "adminView");
+    }
+  }).catch(err => { if(err instanceof AuthError) onAuthLost() });
+}else{
+  show("loginView");
+}
 </script>
 </body>
 </html>

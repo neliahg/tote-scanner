@@ -1,24 +1,38 @@
 # Tote Scanner
 
-A phone web app that scans barcodes and QR codes on totes and saves each scan to a Google Sheet.
+A phone web app that scans tote barcodes and QR codes and saves each scan to the **arkaliot_scanner** Google Sheet, with the user who scanned it and the phone's location.
+
+App: https://neliahg.github.io/tote-scanner/
 
 ## Files
-- `index.html`: the scanner app (camera, counter, scan log, sending to the Sheet)
-- `apps-script/Code.gs`: the Google Apps Script that writes rows to the `Scans` sheet
+- `index.html`: the app (login, scanner, user management)
+- `apps-script/Code.gs`: the Google Apps Script backend that writes to the sheet
 
-## Setup
-1. **Google Sheet:** open the sheet → Extensions → Apps Script → replace the code with `apps-script/Code.gs` → Save.
-2. **Deploy:** Deploy → Manage deployments → Edit (pencil) → Version: *New version* → Deploy.
-   Execute as: *Me*, Who has access: *Anyone*. The `/exec` URL stays the same.
-3. **App:** `SCRIPT_URL` at the top of the script in `index.html` must match the `/exec` URL.
-4. **Hosting:** GitHub repo → Settings → Pages → Source: *Deploy from a branch* → `main` / root.
-   The app will be at `https://neliahg.github.io/tote-scanner/`. The camera needs HTTPS, which Pages provides.
+## Sheet tabs (created automatically)
+| Tab | Columns |
+|---|---|
+| **Scans** | Barcode, Received, Scanned, Device, User, Latitude, Longitude, Accuracy (m), Map |
+| **Users** | Username, Name, Role, Active, Salt, Hash, Created |
+| **Sessions** | TokenHash, Username, Created, LastSeen, Device |
 
-## Sheet columns
-| Barcode | Received | Scanned | Device |
-|---|---|---|---|
+Passwords and login tokens are stored only as hashes. Don't edit the Salt / Hash / TokenHash columns by hand.
 
-## Behavior
-- Tap **התחל סריקה** to start the camera. A tap is required on iPhone for the camera and sound.
-- The same code scanned twice in a row is ignored; scanning a different code in between allows it again.
-- If there's no connection, scans wait on the phone (⏳) and are sent automatically when the connection returns (✓).
+## Setup / updating the script
+1. In the sheet: **Extensions → Apps Script**, replace the code with `apps-script/Code.gs`, Save.
+2. **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy.**
+   Editing the existing deployment keeps the same `/exec` URL (the one in `SCRIPT_URL` in `index.html`).
+3. **First admin:** reload the sheet → menu **Tote Scanner → Create admin user** (authorize on first run).
+
+## Users
+- Sign in once per phone; the login is kept for 365 days.
+- Admins see a **משתמשים** button: add users, change display name or role (סורק / מנהל), reset passwords, deactivate.
+- Deactivating a user or resetting their password signs them out on every phone.
+- 5 wrong passwords lock that username for 15 minutes.
+- An admin can't remove their own admin role or deactivate themselves.
+
+## Scanning
+- Tap **התחל סריקה** to start the camera and location (a tap is required on iPhone).
+- The same code twice in a row is ignored; a different code in between allows it again.
+- Without a connection, scans wait on the phone (⏳) and are sent automatically when it returns (✓).
+  Unsent scans belong to the user who scanned them, and are sent the next time that user is signed in on that phone.
+- Location is attached when the phone has a fix from the last 2 minutes. Indoors, accuracy is typically 10–50 m.

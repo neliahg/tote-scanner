@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>סורק קופסאות</title>
+<!-- Pinned version so a library update can't break the app -->
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+body{font-family:Arial,sans-serif;text-align:center;margin:0;background:#f5f5f5;direction:rtl}
+header{background:#1e1e1e;color:#fff;padding:15px;font-size:24px}
+#counter{font-size:50px;font-weight:bold;margin:10px}
+#last{font-size:28px;margin:10px;color:#333;min-height:34px}
+#reader{width:320px;max-width:95vw;margin:auto}
+#startBtn{font-size:22px;padding:14px 30px;margin:20px;border:0;border-radius:8px;background:#1e7e34;color:#fff}
+#sync{font-size:15px;margin:6px;color:#666}
+#sync.pending{color:#b36b00}
+#sync.error{color:#c00}
+#log{margin:20px;max-height:300px;overflow:auto;background:#fff;padding:10px;border-radius:5px}
+.scan{padding:6px;border-bottom:1px solid #eee;font-size:18px;display:flex;justify-content:space-between}
+.scan .st{font-size:14px}
+.flash{animation:flash .4s}
+@keyframes flash{from{background:#b6f2c2}to{background:transparent}}
+</style>
+</head>
+<body>
+<header>סורק קופסאות</header>
+<div id="counter">0</div>
+<div id="last">מוכן לסריקה</div>
+<div id="sync"></div>
+<button id="startBtn">התחל סריקה</button>
+<div id="reader"></div>
+<div id="log"></div>
+
+<script>
+// ===== Settings =====
+// Google Apps Script web app URL (Deploy → Web app → /exec)
+const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzTYkejK47Klf16oJzlOgQ4a8nmoz-VLbdbJ2FAVrGb3sXDUauM2bU6kLtXxL2mDH3_/exec";
+const COOLDOWN_MS = 500;      // minimum gap between two scans
+const RETRY_MS = 10000;       // how often to retry unsent scans
+const QUEUE_KEY = "toteScanner.queue";
+const DEVICE_KEY = "toteScanner.device";
+
+// ===== Safe storage (unsent scans survive a page reload) =====
+function load(key, fallback){ try{ const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback }catch(e){ return fallback } }
+function save(key, value){ try{ localStorage.setItem(key, JSON.stringify(value)) }catch(e){} }
+
+let queue = load(QUEUE_KEY, []);
+let deviceId = load(DEVICE_KEY, null);
+if(!deviceId){ deviceId = "dev-" + Math.random().toString(36).slice(2,8); save(DEVICE_KEY, deviceId) }
+
+let lastScan = "";
+let scanCooldown = false;
+let count = 0;
+let sending = false;
+
+// ===== Beep generated in the browser (no external sound file) =====
+let audioCtx = null;
+function beep(){
+  if(!audioCtx) return;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.frequency.value = 1200; o.connect(g); g.connect(audioCtx.destination);
+  g.gain.setValueAtTime(0.3, audioCtx.currentTime);
+  o.start(); o.stop(audioCtx.currentTime + 0.12);
+  if(navigator.vibrate) navigator.vibrate(80);
+}
+
+// ===== Log =====
+const statusText = { pending:"⏳", sent:"✓", error:"⚠" };
+function logScan(item){
+  const div = document.createElement("div");
+  div.className = "scan flash";
+  div.id = "s-" + item.id;
+  const time = new Date(item.scannedAt).toLocaleTimeString("he-IL");
+  div.innerHTML = '<span></span><span class="st">' + statusText.pending + '</span>';
+  div.firstChild.textContent = item.barcode + " (" + time + ")";
+  document.getElementById("log").prepend(div);
+}
+function markRow(id, state){
+  const row = document.getElementById("s-" + id);
+  if(row) row.querySelector(".st").textContent = statusText[state];
+}
+function updateSyncStatus(errorMsg){
+  const el = document.getElementById("sync");
+  if(errorMsg){ el.className = "error"; el.textContent = errorMsg + " — ממתינים לשליחה: " + queue.length; return }
+  if(queue.length){ el.className = "pending"; el.textContent = "ממתינים לשליחה: " + queue.length }
+  else { el.className = ""; el.textContent = "כל הסריקות נשמרו בגיליון" }
+}
+
+// ===== Send to Google Sheets =====
+async function sendQueue(){
+  if(sending || !queue.length) return;
+  sending = true;
+  try{
+    while(queue.length){
+      const item = queue[0];
+      // text/plain avoids a CORS preflight, which Apps Script doesn't support
+      const res = await fetch(SCRIPT_URL, {
+        method:"POST",
+        headers:{ "Content-Type":"text/plain;charset=utf-8" },
+        body: JSON.stringify(item)
+      });
+      const text = await res.text();
+      let ok = res.ok;
+      try{ ok = JSON.parse(text).ok !== false }catch(e){ ok = res.ok && text.trim() === "ok" }
+      if(!ok) throw new Error("שגיאת שרת");
+      queue.shift();
+      save(QUEUE_KEY, queue);
+      markRow(item.id, "sent");
+    }
+    updateSyncStatus();
+  }catch(err){
+    if(queue[0]) markRow(queue[0].id, "error");
+    updateSyncStatus(navigator.onLine ? "שגיאה בשליחה" : "אין חיבור לרשת");
+  }finally{
+    sending = false;
+  }
+}
+setInterval(sendQueue, RETRY_MS);
+window.addEventListener("online", sendQueue);
+
+// ===== Scanning =====
+function onScanSuccess(decodedText){
+  if(scanCooldown) return;
+  if(decodedText === lastScan) return;   // same code twice in a row is ignored
+  lastScan = decodedText;
+  scanCooldown = true;
+  setTimeout(() => { scanCooldown = false }, COOLDOWN_MS);
+
+  count++;
+  document.getElementById("counter").innerText = count;
+  document.getElementById("last").innerText = decodedText;
+  beep();
+
+  const item = {
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2,6),
+    barcode: decodedText,
+    scannedAt: new Date().toISOString(),
+    device: deviceId
+  };
+  queue.push(item);
+  save(QUEUE_KEY, queue);
+  logScan(item);
+  updateSyncStatus();
+  sendQueue();
+}
+
+// A tap is required before the camera and sound can start (especially on iPhone)
+document.getElementById("startBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("startBtn");
+  try{
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    await audioCtx.resume();
+  }catch(e){}
+  btn.disabled = true;
+  btn.textContent = "פותח מצלמה...";
+  const html5QrCode = new Html5Qrcode("reader");
+  try{
+    await html5QrCode.start(
+      { facingMode: "environment" },          // back camera
+      { fps: 20, qrbox: { width: 250, height: 150 } },
+      onScanSuccess
+    );
+    btn.style.display = "none";
+  }catch(err){
+    btn.disabled = false;
+    btn.textContent = "התחל סריקה";
+    alert("לא ניתן לפתוח את המצלמה. יש לאשר גישה למצלמה ולנסות שוב.");
+  }
+});
+
+// Scans left over from a previous session
+queue.forEach(logScan);
+updateSyncStatus();
+sendQueue();
+</script>
+</body>
+</html>

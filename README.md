@@ -29,9 +29,11 @@ Passwords and login tokens are stored only as hashes. Don't edit the Salt / Hash
 - Deactivating a user or resetting their password signs them out on every phone.
 - 5 wrong passwords lock that username for 15 minutes.
 - An admin can't remove their own admin role or deactivate themselves.
+- Manage users in the app, not by typing in the Users tab: the script caches users and logins for 10 minutes, so direct edits to the tab can take up to 10 minutes to apply.
 
 ## Scanning
 - Tap **התחל סריקה** to start the camera and location (a tap is required on iPhone).
+- To type a code, tap **⌨ הקלדת ברקוד** under the camera; typed codes are always accepted, even if they repeat the last one.
 - The same code twice in a row is ignored; a different code in between allows it again.
 - Without a connection, scans wait on the phone (⏳) and are sent automatically when it returns (✓).
   Unsent scans belong to the user who scanned them, and are sent the next time that user is signed in on that phone.

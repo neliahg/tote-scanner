@@ -27,8 +27,15 @@ function doPost(e) {
     return json_({ ok: false, error: "bad request" });
   }
 
-  var lock = LockService.getScriptLock();
-  lock.waitLock(15000);
+  sheetMemo_ = {};
+  rowsMemo_ = {};
+
+  // Only actions that change rows need the lock, so a slow login doesn't hold up scans
+  var lock = null;
+  if (data.action === "scan" || data.action === "saveUser" || data.action === "logout") {
+    lock = LockService.getScriptLock();
+    lock.waitLock(15000);
+  }
   try {
     switch (data.action) {
       case "login":     return json_(login_(data));
@@ -42,7 +49,7 @@ function doPost(e) {
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
   } finally {
-    lock.releaseLock();
+    if (lock) lock.releaseLock();
   }
 }
 
@@ -73,7 +80,10 @@ function login_(data) {
 
   var token = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "");
   var now = new Date();
-  sheet_(SESSIONS, SESSION_HEADERS).appendRow([sha_(token), username, now, now, String(data.device || "")]);
+  var th = sha_(token);
+  sheet_(SESSIONS, SESSION_HEADERS).appendRow([th, username, now, now, String(data.device || "")]);
+  dirty_(SESSIONS);
+  cacheSession_(th, username, now.getTime());
   return { ok: true, token: token, user: publicUser_(u) };
 }
 
@@ -162,32 +172,58 @@ function saveUser_(data) {
   if (!active || password) {
     deleteSessions_(function (row) { return row[1] === username; });
   }
-  return { ok: true };
+  // Send the updated list back so the admin screen doesn't need a second request
+  return listUsers_(data);
 }
 
 // ============ Users & sessions ============
+// Sessions and users are kept in Google's cache for 10 minutes, so most
+// requests don't need to read the Users / Sessions tabs at all.
+// Changes made through the app clear the cache right away; changes typed
+// directly into the Users tab take up to 10 minutes to apply.
+
+var CACHE_SECONDS = 600;
+
+function cacheSession_(tokenHash, username, createdMs) {
+  CacheService.getScriptCache().put("sess:" + tokenHash, JSON.stringify({ u: username, c: createdMs }), CACHE_SECONDS);
+}
 
 function auth_(data, touch) {
   if (!data.token) return null;
   var th = sha_(data.token);
-  var rows = readRows_(SESSIONS, SESSION_HEADERS);
-  for (var i = 0; i < rows.length; i++) {
-    var v = rows[i].values;
-    if (v[0] !== th) continue;
-    var created = v[2] instanceof Date ? v[2].getTime() : 0;
-    if (Date.now() - created > SESSION_DAYS * 86400000) return null;
-    var user = findUser_(v[1]);
-    if (!user || !user.active) return null;
-    if (touch) sheet_(SESSIONS, SESSION_HEADERS).getRange(rows[i].row, 4).setValue(new Date());
-    return { user: user };
+  var cache = CacheService.getScriptCache();
+  var hit = touch ? null : cache.get("sess:" + th);
+  var username, created;
+
+  if (hit) {
+    hit = JSON.parse(hit);
+    username = hit.u; created = hit.c;
+  } else {
+    var rows = readRows_(SESSIONS, SESSION_HEADERS), found = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].values[0] === th) { found = rows[i]; break; }
+    }
+    if (!found) return null;
+    username = found.values[1];
+    created = found.values[2] instanceof Date ? found.values[2].getTime() : 0;
+    if (touch) {
+      sheet_(SESSIONS, SESSION_HEADERS).getRange(found.row, 4).setValue(new Date());
+      dirty_(SESSIONS);
+    }
+    cacheSession_(th, username, created);
   }
-  return null;
+
+  if (Date.now() - created > SESSION_DAYS * 86400000) return null;
+  var user = findUser_(username);
+  if (!user || !user.active) return null;
+  return { user: user };
 }
 
 function upsertUser_(username, name, role, active, password, mustBeNew) {
   var sheet = sheet_(USERS, USER_HEADERS);
-  var rows = readRows_(USERS, USER_HEADERS);
-  for (var i = 0; i < rows.length; i++) {
+  var rows = readRows_(USERS, USER_HEADERS);   // fresh from the sheet: row numbers must be exact
+  var result = null;
+  for (var i = 0; i < rows.length && !result; i++) {
     if (rows[i].values[0] !== username) continue;
     if (mustBeNew) return { ok: false, error: "שם המשתמש כבר קיים" };
     var row = rows[i].row;
@@ -196,18 +232,32 @@ function upsertUser_(username, name, role, active, password, mustBeNew) {
       var salt = Utilities.getUuid();
       sheet.getRange(row, 5, 1, 2).setValues([[salt, hash_(salt, password)]]);
     }
-    return { ok: true };
+    result = { ok: true };
   }
-  if (!password) return { ok: false, error: "למשתמש חדש חובה להגדיר סיסמה" };
-  var s = Utilities.getUuid();
-  sheet.appendRow([username, name, role, active, s, hash_(s, password), new Date()]);
-  return { ok: true };
+  if (!result) {
+    if (!password) return { ok: false, error: "למשתמש חדש חובה להגדיר סיסמה" };
+    var s = Utilities.getUuid();
+    sheet.appendRow([username, name, role, active, s, hash_(s, password), new Date()]);
+    result = { ok: true };
+  }
+  dirty_(USERS);
+  CacheService.getScriptCache().remove("users");
+  return result;
+}
+
+function allUsers_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get("users");
+  if (hit) return JSON.parse(hit);
+  var users = readRows_(USERS, USER_HEADERS).map(function (r) { return rowToUser_(r.values); });
+  cache.put("users", JSON.stringify(users), CACHE_SECONDS);
+  return users;
 }
 
 function findUser_(username) {
-  var rows = readRows_(USERS, USER_HEADERS);
-  for (var i = 0; i < rows.length; i++) {
-    if (rows[i].values[0] === username) return rowToUser_(rows[i].values);
+  var users = allUsers_();
+  for (var i = 0; i < users.length; i++) {
+    if (users[i].username === username) return users[i];
   }
   return null;
 }
@@ -230,14 +280,25 @@ function publicUser_(u) {
 function deleteSessions_(match) {
   var sheet = sheet_(SESSIONS, SESSION_HEADERS);
   var rows = readRows_(SESSIONS, SESSION_HEADERS);
+  var cache = CacheService.getScriptCache();
   for (var i = rows.length - 1; i >= 0; i--) {
-    if (match(rows[i].values)) sheet.deleteRow(rows[i].row);
+    if (match(rows[i].values)) {
+      sheet.deleteRow(rows[i].row);
+      cache.remove("sess:" + rows[i].values[0]);
+    }
   }
+  dirty_(SESSIONS);
 }
 
 // ============ Sheet helpers ============
 
+// Per-request memory: each tab is opened and read at most once per request
+var sheetMemo_ = {};
+var rowsMemo_ = {};
+function dirty_(name) { delete rowsMemo_[name]; }
+
 function sheet_(name, headers) {
+  if (sheetMemo_[name]) return sheetMemo_[name];
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ss.getSheetByName(name);
   if (!sheet) {
@@ -248,19 +309,27 @@ function sheet_(name, headers) {
       sheet = ss.insertSheet(name);
     }
   }
-  // Make sure the header row is complete (older versions had fewer columns)
-  var current = sheet.getLastColumn() ? sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0] : [];
-  if (current.length < headers.length || current[0] !== headers[0]) {
-    if (sheet.getLastRow() === 0) sheet.appendRow(headers);
-    else if (current[0] === headers[0]) sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-    else { sheet.insertRowBefore(1); sheet.getRange(1, 1, 1, headers.length).setValues([headers]); }
-    sheet.setFrozenRows(1);
-    sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold");
+  // Make sure the header row is complete (older versions had fewer columns).
+  // Checked at most every 6 hours, not on every request.
+  var cache = CacheService.getScriptCache();
+  var hdrKey = "hdr:" + name + ":" + headers.length;
+  if (!cache.get(hdrKey) || sheet.getLastRow() === 0) {
+    var current = sheet.getLastColumn() ? sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0] : [];
+    if (current.length < headers.length || current[0] !== headers[0]) {
+      if (sheet.getLastRow() === 0) sheet.appendRow(headers);
+      else if (current[0] === headers[0]) sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      else { sheet.insertRowBefore(1); sheet.getRange(1, 1, 1, headers.length).setValues([headers]); }
+      sheet.setFrozenRows(1);
+      sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold");
+    }
+    cache.put(hdrKey, "1", 21600);
   }
+  sheetMemo_[name] = sheet;
   return sheet;
 }
 
 function readRows_(name, headers) {
+  if (rowsMemo_[name]) return rowsMemo_[name];
   var sheet = sheet_(name, headers);
   var last = sheet.getLastRow();
   if (last < 2) return [];
@@ -269,6 +338,7 @@ function readRows_(name, headers) {
   for (var i = 0; i < values.length; i++) {
     if (values[i][0] !== "") out.push({ row: i + 2, values: values[i] });
   }
+  rowsMemo_[name] = out;
   return out;
 }
 

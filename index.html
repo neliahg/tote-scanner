@@ -36,6 +36,8 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 #manualForm input{flex:1;text-align:center}
 #manualForm input::placeholder{direction:rtl}
 #manualForm .btn{font-size:18px;padding:10px 18px}
+#manualForm .btn.secondary{padding:10px 14px}
+.link-btn{background:none;border:0;color:#555;font-size:16px;text-decoration:underline;margin-top:14px;padding:8px}
 #log{margin:20px;max-height:300px;overflow:auto;background:#fff;padding:10px;border-radius:5px}
 .scan{padding:6px;border-bottom:1px solid #eee;font-size:18px;display:flex;justify-content:space-between;gap:8px}
 .scan .st{font-size:14px;white-space:nowrap}
@@ -80,13 +82,15 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 <section id="scanView" class="hidden">
   <div id="counter">0</div>
   <div id="last">מוכן לסריקה</div>
-  <div id="status"><span id="sync"></span><span id="geo"></span></div>
-  <form id="manualForm">
-    <input id="manualCode" placeholder="הקלדת ברקוד" dir="ltr" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done">
-    <button class="btn" type="submit">הוסף</button>
-  </form>
+  <div id="status"><span id="sync"></span></div>
   <button class="btn" id="startBtn">התחל סריקה</button>
   <div id="reader"></div>
+  <button class="link-btn" id="manualToggle" type="button">⌨ הקלדת ברקוד</button>
+  <form id="manualForm" class="hidden">
+    <input id="manualCode" placeholder="הקלדת ברקוד" dir="ltr" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done">
+    <button class="btn" type="submit">הוסף</button>
+    <button class="btn secondary" id="manualClose" type="button" aria-label="סגור">✕</button>
+  </form>
   <div id="log"></div>
 </section>
 
@@ -199,11 +203,11 @@ async function stopScanner(){
   $("startBtn").classList.remove("hidden");
   $("startBtn").disabled = false;
   $("startBtn").textContent = "התחל סריקה";
-  $("geo").textContent = "";
 }
 
 function endSession(message){
   stopScanner();
+  setManual(false);
   session = null;
   remove(SESSION_KEY);
   queue = [];
@@ -237,16 +241,12 @@ function beep(){
 
 // ===== Location =====
 function startGeo(){
-  if(!("geolocation" in navigator)){ $("geo").textContent = "📍 מיקום לא נתמך"; return }
-  $("geo").textContent = "📍 מאתר מיקום...";
+  if(!("geolocation" in navigator)) return;
   geoWatch = navigator.geolocation.watchPosition(
     pos => {
       lastFix = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy, t: Date.now() };
-      $("geo").textContent = "📍 דיוק ±" + Math.round(pos.coords.accuracy) + " מ'";
     },
-    err => {
-      $("geo").textContent = err.code === 1 ? "📍 אין הרשאת מיקום" : "📍 מיקום לא זמין";
-    },
+    () => {},   // no location: scans are saved without it
     { enableHighAccuracy: true, maximumAge: 30000, timeout: 30000 }
   );
 }
@@ -265,7 +265,7 @@ function logScan(item){
   text.textContent = item.barcode + " (" + time + ")";
   const st = document.createElement("span");
   st.className = "st";
-  st.textContent = (item.lat !== undefined ? "📍 " : "") + statusText.pending;
+  st.textContent = statusText.pending;
   div.append(text, st);
   $("log").prepend(div);
 }
@@ -314,6 +314,15 @@ function onScanSuccess(decodedText){
   setTimeout(() => { scanCooldown = false }, COOLDOWN_MS);
   addScan(decodedText);
 }
+
+// Manual entry is tucked away behind a button
+function setManual(open){
+  $("manualForm").classList.toggle("hidden", !open);
+  $("manualToggle").classList.toggle("hidden", open);
+  if(open) $("manualCode").focus(); else $("manualCode").value = "";
+}
+$("manualToggle").addEventListener("click", () => setManual(true));
+$("manualClose").addEventListener("click", () => setManual(false));
 
 // Typed by hand: always accepted, even if it matches the last code
 $("manualForm").addEventListener("submit", e => {
@@ -388,14 +397,19 @@ async function loadUsers(){
   try{
     const data = await api("listUsers");
     if(!data.ok){ list.innerHTML = ""; list.append(msgCard(data.error)); return }
-    list.innerHTML = "";
-    data.users
-      .sort((a,b) => (b.active - a.active) || a.username.localeCompare(b.username))
-      .forEach(u => list.append(userCard(u, u.username === data.me)));
+    renderUsers(data);
   }catch(err){
     if(err instanceof AuthError) return onAuthLost();
     list.innerHTML = ""; list.append(msgCard("שגיאה בטעינת משתמשים"));
   }
+}
+
+function renderUsers(data){
+  const list = $("userList");
+  list.innerHTML = "";
+  data.users
+    .sort((a,b) => (b.active - a.active) || a.username.localeCompare(b.username))
+    .forEach(u => list.append(userCard(u, u.username === data.me)));
 }
 
 function msgCard(text){
@@ -429,7 +443,7 @@ function userCard(u, isMe){
     const f = card.elements, err = card.querySelector(".error"), ok = card.querySelector(".saved");
     err.textContent = ""; ok.textContent = "";
     if(!isMe && !f.active.checked && u.active && !confirm("להשבית את " + u.username + "? המשתמש ינותק מכל המכשירים.")) return;
-    const res = await saveUser({
+    const res = await saveUser(card, {
       username: u.username, name: f.name.value, role: f.role.value,
       active: f.active.checked, password: f.password.value
     });
@@ -443,21 +457,27 @@ $("newUserForm").addEventListener("submit", async e => {
   e.preventDefault();
   const form = e.target, f = form.elements, err = form.querySelector(".error");
   err.textContent = "";
-  const res = await saveUser({
+  const res = await saveUser(form, {
     username: f.username.value, name: f.name.value, password: f.password.value,
     role: f.role.value, active: true, isNew: true
   });
-  if(res.ok){ form.reset(); loadUsers() }
+  if(res.ok){ form.reset(); if(res.users) renderUsers(res); else loadUsers() }
   else err.textContent = res.error;
 });
 
-async function saveUser(user){
+// Shows "שומר..." on the form's button while the server works
+async function saveUser(form, user){
+  const btn = form.querySelector("button[type=submit]");
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = "שומר...";
   try{
     const data = await api("saveUser", { user });
     return data.ok ? data : { ok:false, error: data.error || "שגיאה בשמירה" };
   }catch(err){
     if(err instanceof AuthError){ onAuthLost(); return { ok:false, error:"" } }
     return { ok:false, error: "שגיאה בחיבור לשרת" };
+  }finally{
+    btn.disabled = false; btn.textContent = label;
   }
 }
 

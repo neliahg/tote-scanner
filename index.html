@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>סורק קופסאות</title>
+<title>סורק ארקליות</title>
 <!-- Pinned version so a library update can't break the app -->
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <style>
@@ -32,6 +32,10 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 #sync.error{color:#c00}
 #reader{width:320px;max-width:95vw;margin:auto}
 #startBtn{margin:20px}
+#manualForm{display:flex;gap:8px;max-width:420px;margin:12px auto 0;padding:0 16px}
+#manualForm input{flex:1;text-align:center}
+#manualForm input::placeholder{direction:rtl}
+#manualForm .btn{font-size:18px;padding:10px 18px}
 #log{margin:20px;max-height:300px;overflow:auto;background:#fff;padding:10px;border-radius:5px}
 .scan{padding:6px;border-bottom:1px solid #eee;font-size:18px;display:flex;justify-content:space-between;gap:8px}
 .scan .st{font-size:14px;white-space:nowrap}
@@ -51,7 +55,7 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 </head>
 <body>
 <header>
-  <h1>סורק קופסאות</h1>
+  <h1>סורק ארקליות</h1>
   <div id="userBar" class="hidden">
     <span id="userName"></span>
     <button id="adminBtn" class="hidden">משתמשים</button>
@@ -77,6 +81,10 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
   <div id="counter">0</div>
   <div id="last">מוכן לסריקה</div>
   <div id="status"><span id="sync"></span><span id="geo"></span></div>
+  <form id="manualForm">
+    <input id="manualCode" placeholder="הקלדת ברקוד" dir="ltr" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done">
+    <button class="btn" type="submit">הוסף</button>
+  </form>
   <button class="btn" id="startBtn">התחל סריקה</button>
   <div id="reader"></div>
   <div id="log"></div>
@@ -302,10 +310,25 @@ window.addEventListener("online", sendQueue);
 function onScanSuccess(decodedText){
   if(scanCooldown || !session) return;
   if(decodedText === lastScan) return;   // same code twice in a row is ignored
-  lastScan = decodedText;
   scanCooldown = true;
   setTimeout(() => { scanCooldown = false }, COOLDOWN_MS);
+  addScan(decodedText);
+}
 
+// Typed by hand: always accepted, even if it matches the last code
+$("manualForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const input = $("manualCode");
+  const code = input.value.trim();
+  if(!code || !session) return;
+  if(geoWatch === null) startGeo();   // location for this and the following scans
+  addScan(code);
+  input.value = "";
+  input.focus();
+});
+
+function addScan(decodedText){
+  lastScan = decodedText;
   count++;
   $("counter").textContent = count;
   $("last").textContent = decodedText;
@@ -335,7 +358,7 @@ $("startBtn").addEventListener("click", async () => {
   }catch(e){}
   btn.disabled = true;
   btn.textContent = "פותח מצלמה...";
-  startGeo();
+  if(geoWatch === null) startGeo();
   scanner = scanner || new Html5Qrcode("reader");
   try{
     await scanner.start(

@@ -376,7 +376,94 @@ function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu("Tote Scanner")
     .addItem("Create admin user", "createAdmin")
+    .addSeparator()
+    .addItem("Import users from the Import tab", "importUsers")
     .addToUi();
+}
+
+// ============ Sheet menu: bulk import users ============
+// Fill the "Import" tab (Username, Name, Password, Role), then run the menu item.
+// Existing usernames are updated; blank Password / Name / Role cells keep their current values.
+// New users with a blank password get a random 6-digit one, written into the row.
+
+var IMPORT = "Import";
+var IMPORT_HEADERS = ["Username", "Name", "Password", "Role", "Result"];
+
+function importUsers() {
+  var ui = SpreadsheetApp.getUi();
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(IMPORT);
+
+  if (!sheet || sheet.getLastRow() < 2) {
+    if (!sheet) {
+      sheet = ss.insertSheet(IMPORT);
+      sheet.appendRow(IMPORT_HEADERS);
+      sheet.setFrozenRows(1);
+      sheet.getRange(1, 1, 1, IMPORT_HEADERS.length).setFontWeight("bold");
+      sheet.getRange("A:C").setNumberFormat("@");   // keep passwords like 0123 as typed
+    }
+    ss.setActiveSheet(sheet);
+    ui.alert("Fill the Import tab: Username, Name, Password, Role (user / admin, or סורק / מנהל).\n" +
+             "Leave Password empty to get a random one. Then run this menu item again.");
+    return;
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  var created = 0, updated = 0, failed = 0;
+  try {
+    var n = sheet.getLastRow() - 1;
+    var rows = sheet.getRange(2, 1, n, 4).getDisplayValues();
+    var seen = {};
+    var passwords = [], results = [];
+
+    for (var i = 0; i < rows.length; i++) {
+      var username = normUser_(rows[i][0]);
+      var name = String(rows[i][1]).trim();
+      var password = String(rows[i][2]).trim();
+      var roleText = String(rows[i][3]).trim().toLowerCase();
+      var result;
+
+      if (!username) {
+        result = "";
+      } else if (!/^[a-z0-9._-]{2,30}$/.test(username)) {
+        result = "✗ שם משתמש לא תקין (אנגלית, מספרים, . _ -)";
+      } else if (seen[username]) {
+        result = "✗ מופיע פעמיים ברשימה";
+      } else if (password && password.length < 4) {
+        result = "✗ סיסמה קצרה מ-4 תווים";
+      } else {
+        seen[username] = true;
+        var existing = findUser_(username);
+        // Empty Role / Name cells keep an existing user's current values
+        var role = (roleText === "admin" || roleText === "מנהל") ? "admin"
+                 : (roleText === "user" || roleText === "סורק") ? "user"
+                 : existing ? existing.role : "user";
+        if (!name && existing) name = existing.name;
+        if (!existing && !password) password = String(Math.floor(100000 + Math.random() * 900000));
+        // Keep an existing user's active state
+        var r = upsertUser_(username, name, role, existing ? existing.active : true, password, false);
+        if (!r.ok) {
+          result = "✗ " + r.error;
+        } else {
+          if (existing && password) deleteSessions_(function (row) { return row[1] === username; });
+          result = existing ? (password ? "✓ עודכן + סיסמה חדשה" : "✓ עודכן") : "✓ נוצר";
+        }
+      }
+      if (result.charAt(0) === "✓") { if (result.indexOf("נוצר") > 0) created++; else updated++; }
+      else if (result) failed++;
+      passwords.push([password]);
+      results.push([result]);
+    }
+    sheet.getRange(2, 3, n, 1).setNumberFormat("@").setValues(passwords);
+    sheet.getRange(2, 5, n, 1).setValues(results);
+  } finally {
+    lock.releaseLock();
+  }
+
+  ui.alert("Created: " + created + "   Updated: " + updated + "   Errors: " + failed + "\n\n" +
+           "See the Result column. After handing out the passwords, delete the passwords " +
+           "from the Import tab (or delete the tab).");
 }
 
 function createAdmin() {

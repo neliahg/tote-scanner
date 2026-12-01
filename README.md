@@ -29,6 +29,10 @@ Passwords and login tokens are stored only as hashes. Don't edit the Salt / Hash
 - Deactivating a user or resetting their password signs them out on every phone.
 - 5 wrong passwords lock that username for 15 minutes.
 - An admin can't remove their own admin role or deactivate themselves.
+- **Many users at once:** in the sheet, menu **Tote Scanner → Import users from the Import tab**. The first run creates an **Import** tab with columns Username, Name, Password, Role (user / admin, or סורק / מנהל). Paste the list, run the menu item again, and check the Result column.
+  - An empty Password gives a new user a random 6-digit password, written into the row.
+  - Existing usernames are updated; empty Password / Name / Role cells keep their current values.
+  - After handing out the passwords, delete them from the Import tab.
 - Manage users in the app, not by typing in the Users tab: the script caches users and logins for 10 minutes, so direct edits to the tab can take up to 10 minutes to apply.
 
 ## Scanning

@@ -119,7 +119,10 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 // ===== Settings =====
 // Google Apps Script web app URL (Deploy → Web app → /exec)
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyyStjnGxLBq-Gi8T7SXC6hYDI5H6DRPzLw93uEdMWUFxaOMU0vHY_3M3d3PbUn3H8w/exec";
-const COOLDOWN_MS = 500;        // minimum gap between two scans
+const COOLDOWN_MS = 1000;       // minimum gap between two accepted scans
+const CONFIRM_READS = 3;        // identical camera reads needed to accept a code
+const CONFIRM_WINDOW_MS = 1500; // ...each within this time of the previous one
+const SCAN_FPS = 10;            // camera frames checked per second
 const RETRY_MS = 10000;         // how often to retry unsent scans
 const GEO_MAX_AGE_MS = 120000;  // a location older than this isn't attached to a scan
 const SESSION_KEY = "toteScanner.session";
@@ -307,8 +310,21 @@ setInterval(sendQueue, RETRY_MS);
 window.addEventListener("online", sendQueue);
 
 // ===== Scanning =====
+// A code is accepted only after the camera reads the exact same value
+// CONFIRM_READS times in a row. A single blurry frame can decode as a
+// wrong number; it's very unlikely to do so identically several times.
+let candidate = "", candidateCount = 0, candidateTime = 0;
+
 function onScanSuccess(decodedText){
   if(scanCooldown || !session) return;
+  const now = Date.now();
+  if(decodedText !== candidate || now - candidateTime > CONFIRM_WINDOW_MS){
+    candidate = decodedText; candidateCount = 0;   // a different reading starts over
+  }
+  candidateCount++; candidateTime = now;
+  if(candidateCount < CONFIRM_READS) return;
+  candidate = ""; candidateCount = 0;
+
   if(decodedText === lastScan) return;   // same code twice in a row is ignored
   scanCooldown = true;
   setTimeout(() => { scanCooldown = false }, COOLDOWN_MS);
@@ -368,11 +384,12 @@ $("startBtn").addEventListener("click", async () => {
   btn.disabled = true;
   btn.textContent = "פותח מצלמה...";
   if(geoWatch === null) startGeo();
-  scanner = scanner || new Html5Qrcode("reader");
+  // Use the phone's built-in barcode reader when available (more accurate on Android)
+  scanner = scanner || new Html5Qrcode("reader", { experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
   try{
     await scanner.start(
       { facingMode: "environment" },          // back camera
-      { fps: 20, qrbox: { width: 250, height: 150 } },
+      { fps: SCAN_FPS, qrbox: { width: 250, height: 150 } },
       onScanSuccess
     );
     scanning = true;

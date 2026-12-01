@@ -85,6 +85,7 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
   <div id="status"><span id="sync"></span></div>
   <button class="btn" id="startBtn">התחל סריקה</button>
   <div id="reader"></div>
+  <button class="link-btn hidden" id="cameraBtn" type="button">🔄 החלף מצלמה</button>
   <button class="link-btn" id="manualToggle" type="button">⌨ הקלדת ברקוד</button>
   <form id="manualForm" class="hidden">
     <input id="manualCode" placeholder="הקלדת ברקוד" dir="ltr" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done">
@@ -126,6 +127,7 @@ const SCAN_FPS = 10;            // camera frames checked per second
 const RETRY_MS = 10000;         // how often to retry unsent scans
 const GEO_MAX_AGE_MS = 120000;  // a location older than this isn't attached to a scan
 const SESSION_KEY = "toteScanner.session";
+const CAMERA_KEY = "toteScanner.camera";     // camera chosen with "החלף מצלמה" on this phone
 const DEVICE_KEY = "toteScanner.device";
 const QUEUE_PREFIX = "toteScanner.queue.";   // one queue per user
 
@@ -203,6 +205,7 @@ async function stopScanner(){
   if(scanner && scanning){ try{ await scanner.stop() }catch(e){} }
   scanning = false;
   if(geoWatch !== null){ navigator.geolocation.clearWatch(geoWatch); geoWatch = null }
+  $("cameraBtn").classList.add("hidden");
   $("startBtn").classList.remove("hidden");
   $("startBtn").disabled = false;
   $("startBtn").textContent = "התחל סריקה";
@@ -387,16 +390,52 @@ $("startBtn").addEventListener("click", async () => {
   // Use the phone's built-in barcode reader when available (more accurate on Android)
   scanner = scanner || new Html5Qrcode("reader", { experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
   try{
-    await scanner.start(
-      { facingMode: "environment" },          // back camera
-      { fps: SCAN_FPS, qrbox: { width: 250, height: 150 } },
-      onScanSuccess
-    );
-    scanning = true;
+    const saved = load(CAMERA_KEY, null);
+    try{
+      // The camera picked earlier on this phone, otherwise the back camera
+      await openCamera(saved ? { deviceId: { exact: saved } } : { facingMode: "environment" });
+    }catch(e){
+      if(!saved) throw e;
+      remove(CAMERA_KEY);                     // saved camera is gone: fall back to the back camera
+      await openCamera({ facingMode: "environment" });
+    }
     btn.classList.add("hidden");
+    setupCameraSwitch();
   }catch(err){
     stopScanner();
     alert("לא ניתן לפתוח את המצלמה. יש לאשר גישה למצלמה ולנסות שוב.");
+  }
+});
+
+async function openCamera(camera){
+  await scanner.start(camera, { fps: SCAN_FPS, qrbox: { width: 250, height: 150 } }, onScanSuccess);
+  scanning = true;
+}
+
+// ===== Switching cameras =====
+let cameras = [];
+function runningCameraId(){
+  try{ return scanner.getRunningTrackSettings().deviceId || null }catch(e){ return null }
+}
+async function setupCameraSwitch(){
+  try{ cameras = await Html5Qrcode.getCameras() }catch(e){ cameras = [] }
+  $("cameraBtn").classList.toggle("hidden", cameras.length < 2);
+}
+$("cameraBtn").addEventListener("click", async () => {
+  if(!scanning || cameras.length < 2) return;
+  const btn = $("cameraBtn");
+  btn.disabled = true;
+  const i = cameras.findIndex(c => c.id === runningCameraId());
+  const next = cameras[(i + 1) % cameras.length];   // unknown current camera → start from the first
+  try{
+    await scanner.stop();
+    scanning = false;
+    await openCamera({ deviceId: { exact: next.id } });
+    save(CAMERA_KEY, next.id);                       // remember for next time on this phone
+  }catch(e){
+    try{ await openCamera({ facingMode: "environment" }) }catch(e2){ stopScanner() }
+  }finally{
+    btn.disabled = false;
   }
 });
 

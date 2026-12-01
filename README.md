@@ -33,6 +33,7 @@ Passwords and login tokens are stored only as hashes. Don't edit the Salt / Hash
 
 ## Scanning
 - Tap **התחל סריקה** to start the camera and location (a tap is required on iPhone).
+- If the wrong camera opens (front, or a blurry ultra-wide lens), tap **🔄 החלף מצלמה** under the camera until the right one shows. The phone remembers the choice. The button only appears on phones with more than one camera.
 - To type a code, tap **⌨ הקלדת ברקוד** under the camera; typed codes are always accepted, even if they repeat the last one.
 - A code is accepted only after the camera reads the exact same value 3 times in a row (stops misreads from blurry frames). Then a 1-second pause before the next code.
 - The same code twice in a row is ignored; a different code in between allows it again.

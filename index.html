@@ -31,6 +31,7 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 #sync.pending{color:#b36b00}
 #sync.error{color:#c00}
 #reader{width:320px;max-width:95vw;margin:auto}
+#reader video{width:100% !important;height:auto !important}
 #startBtn{margin:20px}
 #manualForm{display:flex;gap:8px;max-width:420px;margin:12px auto 0;padding:0 16px}
 #manualForm input{flex:1;text-align:center}
@@ -53,6 +54,25 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 .user-card .actions{margin-top:12px;display:flex;gap:8px;align-items:center}
 .user-card .actions .btn{font-size:16px;padding:9px 18px}
 .saved{color:#1e7e34;font-size:14px}
+
+/* Stack photo */
+.photo-btn{display:block;margin:14px auto 0;background:#1565c0}
+.ready-btn{display:block;margin:10px auto 0;background:#b36b00;font-size:17px;padding:10px 18px}
+#photoStatus{margin-top:10px;font-size:15px;color:#1565c0}
+#photoStatus .spin{display:inline-block;width:14px;height:14px;border:2px solid #1565c0;border-top-color:transparent;border-radius:50%;animation:spin 1s linear infinite;vertical-align:-2px;margin-inline-end:6px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10;display:flex;align-items:flex-end;justify-content:center}
+.overlay .sheet{background:#fff;width:100%;max-width:520px;max-height:92vh;overflow:auto;border-radius:14px 14px 0 0;padding:16px;text-align:right}
+.overlay h2{margin:0 0 8px;font-size:21px}
+#reviewImg{width:100%;max-height:30vh;object-fit:contain;background:#222;border-radius:6px}
+#reviewHint{font-size:14px;color:#666;margin:8px 0}
+#reviewList label{display:flex;align-items:center;gap:10px;font-size:21px;padding:8px 4px;border-bottom:1px solid #eee;margin:0;color:#222}
+#reviewList label .num{direction:ltr;font-weight:bold;letter-spacing:1px}
+#reviewList label .note{font-size:13px;color:#b36b00;margin-inline-start:auto}
+#reviewList input{transform:scale(1.5)}
+.review-actions{display:flex;gap:8px;margin:14px -16px -16px;position:sticky;bottom:-16px;background:#fff;padding:10px 16px 16px;border-top:1px solid #eee}
+.review-actions .btn{flex:1;font-size:18px;padding:12px}
+#flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:20;transition:opacity .25s}
 </style>
 </head>
 <body>
@@ -85,6 +105,9 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
   <div id="status"><span id="sync"></span></div>
   <button class="btn" id="startBtn">התחל סריקה</button>
   <div id="reader"></div>
+  <button class="btn photo-btn hidden" id="photoBtn" type="button">📷 צילום ערימה</button>
+  <div id="photoStatus" class="hidden"></div>
+  <button class="btn ready-btn hidden" id="photoReady" type="button"></button>
   <button class="link-btn hidden" id="cameraBtn" type="button">🔄 החלף מצלמה</button>
   <button class="link-btn" id="manualToggle" type="button">⌨ הקלדת ברקוד</button>
   <form id="manualForm" class="hidden">
@@ -116,6 +139,23 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
   <div id="userList"></div>
 </section>
 
+<!-- ===== Review numbers read from a stack photo ===== -->
+<div id="review" class="overlay hidden" role="dialog" aria-modal="true">
+  <div class="sheet">
+    <h2 id="reviewTitle"></h2>
+    <div id="reviewError" class="error"></div>
+    <img id="reviewImg" alt="">
+    <div id="reviewHint">בדקו שכל ארקליות הערימה מופיעות. ארקליה חסרה – סרקו אותה בנפרד אחרי השמירה.</div>
+    <div id="reviewList"></div>
+    <div class="review-actions">
+      <button class="btn" id="reviewSave" type="button">שמור</button>
+      <button class="btn" id="reviewRetry" type="button">נסה שוב</button>
+      <button class="btn secondary" id="reviewCancel" type="button">ביטול</button>
+    </div>
+  </div>
+</div>
+<div id="flash"></div>
+
 <script>
 // ===== Settings =====
 // Google Apps Script web app URL (Deploy → Web app → /exec)
@@ -142,6 +182,7 @@ let deviceId = load(DEVICE_KEY, null);
 if(!deviceId){ deviceId = "dev-" + Math.random().toString(36).slice(2,8); save(DEVICE_KEY, deviceId) }
 
 let queue = [];
+let sessionCodes = [];
 let lastScan = "", scanCooldown = false, count = 0, sending = false;
 let scanner = null, scanning = false;
 let geoWatch = null, lastFix = null;
@@ -149,13 +190,21 @@ let audioCtx = null;
 
 // ===== Server calls =====
 class AuthError extends Error {}
-async function api(action, payload = {}){
+async function api(action, payload = {}, timeoutMs = 0){
   // text/plain avoids a CORS preflight, which Apps Script doesn't support
-  const res = await fetch(SCRIPT_URL, {
-    method:"POST",
-    headers:{ "Content-Type":"text/plain;charset=utf-8" },
-    body: JSON.stringify(Object.assign({ action, token: session && session.token, device: deviceId }, payload))
-  });
+  const ctrl = timeoutMs ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  let res;
+  try{
+    res = await fetch(SCRIPT_URL, {
+      method:"POST",
+      headers:{ "Content-Type":"text/plain;charset=utf-8" },
+      body: JSON.stringify(Object.assign({ action, token: session && session.token, device: deviceId }, payload)),
+      signal: ctrl ? ctrl.signal : undefined
+    });
+  }finally{
+    if(timer) clearTimeout(timer);
+  }
   const data = await res.json();
   if(data.auth === false) throw new AuthError("auth");
   return data;
@@ -206,6 +255,7 @@ async function stopScanner(){
   scanning = false;
   if(geoWatch !== null){ navigator.geolocation.clearWatch(geoWatch); geoWatch = null }
   $("cameraBtn").classList.add("hidden");
+  $("photoBtn").classList.add("hidden");
   $("startBtn").classList.remove("hidden");
   $("startBtn").disabled = false;
   $("startBtn").textContent = "התחל סריקה";
@@ -213,6 +263,8 @@ async function stopScanner(){
 
 function endSession(message){
   stopScanner();
+  clearPhotoJobs();
+  sessionCodes = [];
   setManual(false);
   session = null;
   remove(SESSION_KEY);
@@ -350,22 +402,24 @@ $("manualForm").addEventListener("submit", e => {
   const code = input.value.trim();
   if(!code || !session) return;
   if(geoWatch === null) startGeo();   // location for this and the following scans
-  addScan(code);
+  addScan(code, "manual");
   input.value = "";
   input.focus();
 });
 
-function addScan(decodedText){
+function addScan(decodedText, source = "camera", silent = false){
   lastScan = decodedText;
+  sessionCodes.push(decodedText);
   count++;
   $("counter").textContent = count;
   $("last").textContent = decodedText;
-  beep();
+  if(!silent) beep();
 
   const item = {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2,6),
     barcode: decodedText,
-    scannedAt: new Date().toISOString()
+    scannedAt: new Date().toISOString(),
+    source
   };
   const fix = currentFix();
   if(fix){ item.lat = fix.lat; item.lng = fix.lng; item.acc = fix.acc }
@@ -400,6 +454,7 @@ $("startBtn").addEventListener("click", async () => {
       await openCamera({ facingMode: "environment" });
     }
     btn.classList.add("hidden");
+    $("photoBtn").classList.remove("hidden");
     setupCameraSwitch();
   }catch(err){
     stopScanner();
@@ -438,6 +493,182 @@ $("cameraBtn").addEventListener("click", async () => {
     btn.disabled = false;
   }
 });
+
+// ===== Stack photo: read many tote numbers from one picture =====
+// The photo is taken from the scanner's own camera view, so it never goes to the
+// phone's gallery. It stays only in memory until the result is saved or cancelled.
+const PHOTO_MAX_SIDE = 2600;      // px; enough detail for the labels, ~1 MB to send
+const PHOTO_TIMEOUT_MS = 45000;
+let photoJobs = [];               // {id, blob, url, state: reading|done|failed, numbers, error}
+let reviewJob = null;
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function toJpeg(source){
+  let img = source, w, h;
+  if(source instanceof Blob){ img = await createImageBitmap(source); w = img.width; h = img.height }
+  else { w = source.videoWidth; h = source.videoHeight }
+  const k = Math.min(1, PHOTO_MAX_SIDE / Math.max(w, h));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(w * k); canvas.height = Math.round(h * k);
+  canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+  return new Promise(r => canvas.toBlob(r, "image/jpeg", 0.85));
+}
+
+async function capturePhoto(){
+  const video = $("reader").querySelector("video");
+  if(!video || !video.srcObject) throw new Error("no camera");
+  const track = video.srcObject.getVideoTracks()[0];
+  // Android: a full-resolution still straight into memory
+  if(window.ImageCapture){
+    try{ return await toJpeg(await new ImageCapture(track).takePhoto()) }catch(e){}
+  }
+  // Otherwise (iPhone): briefly raise the live view's resolution and grab a frame
+  const before = track.getSettings ? track.getSettings() : {};
+  try{ await track.applyConstraints({ width: { ideal: 3840 }, height: { ideal: 2160 } }); await sleep(700) }catch(e){}
+  const blob = await toJpeg(video);
+  try{ if(before.width) await track.applyConstraints({ width: { ideal: before.width }, height: { ideal: before.height } }) }catch(e){}
+  return blob;
+}
+
+function blobToBase64(blob){
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1]);
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+
+$("photoBtn").addEventListener("click", async () => {
+  if(!scanning || !session) return;
+  const btn = $("photoBtn");
+  btn.disabled = true;
+  try{
+    const blob = await capturePhoto();
+    $("flash").style.opacity = "0.8"; setTimeout(() => $("flash").style.opacity = "0", 120);
+    beep();
+    const job = { id: Date.now(), blob, url: URL.createObjectURL(blob), state: "reading" };
+    photoJobs.push(job);
+    readPhoto(job);
+  }catch(e){
+    alert("לא ניתן לצלם. נסו שוב.");
+  }finally{
+    btn.disabled = false;
+  }
+});
+
+async function readPhoto(job){
+  job.state = "reading"; job.error = "";
+  updatePhotoStatus();
+  try{
+    const data = await api("ocr", { image: await blobToBase64(job.blob) }, PHOTO_TIMEOUT_MS);
+    if(!data.ok) throw new Error(data.error || "");
+    job.numbers = data.numbers || [];
+    job.state = "done";
+  }catch(err){
+    if(err instanceof AuthError){ onAuthLost(); return }
+    job.state = "failed";
+    job.error = err.name === "AbortError" ? "הקריאה לקחה יותר מדי זמן"
+              : !navigator.onLine ? "אין חיבור לרשת"
+              : (err.message && !/fetch|JSON/i.test(err.message)) ? err.message : "שגיאה בקריאת התמונה";
+  }
+  if(!photoJobs.includes(job)) return;      // cancelled meanwhile
+  if(reviewJob === job) showReview(job); else updatePhotoStatus();
+}
+
+function updatePhotoStatus(){
+  const reading = photoJobs.filter(j => j.state === "reading" && j !== reviewJob).length;
+  const ready = photoJobs.filter(j => j.state !== "reading" && j !== reviewJob).length;
+  const st = $("photoStatus");
+  st.classList.toggle("hidden", !reading);
+  st.innerHTML = reading ? '<span class="spin"></span>קורא מספרים מהתמונה' + (reading > 1 ? " (" + reading + ")" : "") + "..." : "";
+  const rb = $("photoReady");
+  rb.classList.toggle("hidden", !ready);
+  rb.textContent = "📷 תוצאות מוכנות – לבדיקה" + (ready > 1 ? " (" + ready + ")" : "");
+}
+
+$("photoReady").addEventListener("click", () => {
+  const job = photoJobs.find(j => j.state !== "reading");
+  if(job) showReview(job);
+});
+
+function formatCode(c){ return /^\d{6}$/.test(c) ? c.slice(0,2) + " " + c.slice(2,4) + " " + c.slice(4) : c }
+
+function showReview(job){
+  reviewJob = job;
+  $("review").classList.remove("hidden");
+  $("reviewImg").src = job.url;
+  const list = $("reviewList"), err = $("reviewError");
+  list.innerHTML = ""; err.textContent = "";
+  const failed = job.state === "failed";
+  $("reviewRetry").classList.toggle("hidden", !failed);
+  $("reviewSave").classList.toggle("hidden", failed || !job.numbers.length);
+  $("reviewHint").classList.toggle("hidden", failed || !job.numbers.length);
+  if(failed){
+    $("reviewTitle").textContent = "התמונה לא נקראה";
+    err.textContent = job.error;
+  }else if(!job.numbers.length){
+    $("reviewTitle").textContent = "לא נמצאו מספרים בתמונה";
+    err.textContent = "צלמו שוב מקרוב יותר, או סרקו אחת-אחת.";
+  }else{
+    $("reviewTitle").textContent = "נמצאו " + job.numbers.length + " ארקליות";
+    const already = new Set(queue.map(i => i.barcode).concat(sessionCodes));
+    job.numbers.forEach(n => {
+      const row = document.createElement("label");
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.value = n;
+      cb.checked = !already.has(n);                 // already scanned this session: off by default
+      const num = document.createElement("span"); num.className = "num"; num.textContent = formatCode(n);
+      row.append(cb, num);
+      if(already.has(n)){ const note = document.createElement("span"); note.className = "note"; note.textContent = "כבר נסרקה"; row.append(note) }
+      list.append(row);
+    });
+    updateSaveLabel();
+  }
+  updatePhotoStatus();
+}
+
+function updateSaveLabel(){
+  const n = $("reviewList").querySelectorAll("input:checked").length;
+  $("reviewSave").textContent = "שמור " + n;
+  $("reviewSave").disabled = !n;
+}
+$("reviewList").addEventListener("change", updateSaveLabel);
+
+function closeReview(){
+  const job = reviewJob;
+  reviewJob = null;
+  $("review").classList.add("hidden");
+  $("reviewImg").removeAttribute("src");
+  if(job){ URL.revokeObjectURL(job.url); photoJobs = photoJobs.filter(j => j !== job) }   // photo gone from memory
+  updatePhotoStatus();
+}
+
+$("reviewSave").addEventListener("click", () => {
+  const codes = [...$("reviewList").querySelectorAll("input:checked")].map(c => c.value);
+  codes.forEach(c => addScan(c, "photo", true));
+  if(codes.length) beep();
+  closeReview();
+});
+$("reviewRetry").addEventListener("click", () => { if(reviewJob){ showReviewReading(); readPhoto(reviewJob) } });
+function showReviewReading(){
+  $("reviewTitle").textContent = "קורא שוב...";
+  $("reviewError").textContent = "";
+  $("reviewRetry").classList.add("hidden");
+}
+$("reviewCancel").addEventListener("click", () => {
+  const n = reviewJob && reviewJob.state === "done" ? reviewJob.numbers.length : 0;
+  if(n && !confirm("לבטל את " + n + " המספרים מהתמונה? הם לא יישמרו.")) return;
+  closeReview();
+});
+
+function clearPhotoJobs(){
+  photoJobs.forEach(j => URL.revokeObjectURL(j.url));
+  photoJobs = [];
+  reviewJob = null;
+  $("review").classList.add("hidden");
+  updatePhotoStatus();
+}
 
 // ===== Admin: manage users =====
 $("adminBtn").addEventListener("click", async () => {

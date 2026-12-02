@@ -9,7 +9,7 @@ var SCANS = "Scans";
 var USERS = "Users";
 var SESSIONS = "Sessions";
 
-var SCAN_HEADERS = ["Barcode", "Received", "Scanned", "Device", "User", "Latitude", "Longitude", "Accuracy (m)", "Map"];
+var SCAN_HEADERS = ["Barcode", "Received", "Scanned", "Device", "User", "Latitude", "Longitude", "Accuracy (m)", "Map", "Source"];
 var USER_HEADERS = ["Username", "Name", "Role", "Active", "Salt", "Hash", "Created"];
 var SESSION_HEADERS = ["TokenHash", "Username", "Created", "LastSeen", "Device"];
 
@@ -44,6 +44,7 @@ function doPost(e) {
       case "scan":      return json_(scan_(data));
       case "listUsers": return json_(listUsers_(data));
       case "saveUser":  return json_(saveUser_(data));
+      case "ocr":       return json_(ocr_(data));
       default:          return json_({ ok: false, error: "unknown action" });
     }
   } catch (err) {
@@ -118,11 +119,76 @@ function scan_(data) {
     lat,
     lng,
     acc === "" ? "" : Math.round(acc),
-    hasLoc ? "https://maps.google.com/?q=" + lat + "," + lng : ""
+    hasLoc ? "https://maps.google.com/?q=" + lat + "," + lng : "",
+    { camera: "מצלמה", manual: "הקלדה", photo: "צילום ערימה" }[data.source] || ""
   ]);
 
   if (data.id) cache.put("scan:" + data.id, "1", 21600); // remember for 6 hours
   return { ok: true };
+}
+
+// ============ Reading tote numbers from a photo of a stack ============
+// Google's text recognition runs when Drive converts an image into a Google Doc.
+// The Doc exists only for the few seconds it takes to read it, then it is
+// deleted permanently (not moved to the trash). Needs the "Drive API" service
+// added in the Apps Script editor (Services → + → Drive API).
+
+var OCR_PREFIX = "tote-ocr-tmp-";
+// Tote numbers: exactly 6 digits, first digit 2, 3 or 4, printed as "NN NN NN"
+var TOTE_PATTERN = /(?:^|[^\d])([234]\d) (\d{2}) (\d{2})(?![\d])/g;
+
+function ocr_(data) {
+  var auth = auth_(data);
+  if (!auth) return { ok: false, auth: false };
+  if (!data.image) return { ok: false, error: "missing image" };
+  if (typeof Drive === "undefined") return { ok: false, error: "קריאת תמונות לא הופעלה בשרת (Drive API)" };
+
+  var blob = Utilities.newBlob(Utilities.base64Decode(data.image), "image/jpeg", "photo.jpg");
+  var name = OCR_PREFIX + Date.now() + "-" + Math.floor(Math.random() * 1e6);
+  var id = null;
+  try {
+    id = createOcrDoc_(name, blob);
+    var text = DocumentApp.openById(id).getBody().getText();
+    return { ok: true, numbers: toteNumbers_(text) };
+  } finally {
+    if (id) { try { Drive.Files.remove(id); } catch (e) {} }   // permanent delete, skips the trash
+    cleanupOcrLeftovers_();
+  }
+}
+
+function createOcrDoc_(name, blob) {
+  if (Drive.Files.create) {   // Drive API v3 (default for new projects)
+    return Drive.Files.create({ name: name, mimeType: MimeType.GOOGLE_DOCS }, blob, { ocrLanguage: "en", fields: "id" }).id;
+  }
+  return Drive.Files.insert({ title: name }, blob, { ocr: true, ocrLanguage: "en" }).id;   // v2
+}
+
+function toteNumbers_(text) {
+  var seen = {}, out = [], m;
+  TOTE_PATTERN.lastIndex = 0;
+  while ((m = TOTE_PATTERN.exec(text)) !== null) {
+    var n = m[1] + m[2] + m[3];
+    if (!seen[n]) { seen[n] = true; out.push(n); }
+  }
+  return out;
+}
+
+// Removes temporary OCR files left behind by an interrupted request (checked every 15 minutes)
+function cleanupOcrLeftovers_() {
+  var cache = CacheService.getScriptCache();
+  if (cache.get("ocrClean")) return;
+  cache.put("ocrClean", "1", 900);
+  try {
+    var cutoff = Date.now() - 5 * 60000, files;
+    if (Drive.Files.create) {
+      files = (Drive.Files.list({ q: "name contains '" + OCR_PREFIX + "' and trashed = false", fields: "files(id,createdTime)", pageSize: 100 }).files || [])
+        .map(function (f) { return { id: f.id, t: new Date(f.createdTime).getTime() }; });
+    } else {
+      files = (Drive.Files.list({ q: "title contains '" + OCR_PREFIX + "' and trashed = false", maxResults: 100 }).items || [])
+        .map(function (f) { return { id: f.id, t: new Date(f.createdDate).getTime() }; });
+    }
+    files.forEach(function (f) { if (f.t < cutoff) { try { Drive.Files.remove(f.id); } catch (e) {} } });
+  } catch (e) {}
 }
 
 function listUsers_(data) {
@@ -378,7 +444,22 @@ function onOpen() {
     .addItem("Create admin user", "createAdmin")
     .addSeparator()
     .addItem("Import users from the Import tab", "importUsers")
+    .addSeparator()
+    .addItem("Check photo reading setup", "checkPhotoSetup")
     .addToUi();
+}
+
+// Running this once also asks for the Drive / Docs permissions photo reading needs
+function checkPhotoSetup() {
+  var ui = SpreadsheetApp.getUi();
+  if (typeof Drive === "undefined") {
+    ui.alert("Photo reading is not enabled yet.\n\nIn the Apps Script editor: Services (left side) → + → Drive API → Add.\n" +
+             "Then save, redeploy (Manage deployments → ✏️ → New version) and run this check again.");
+    return;
+  }
+  var doc = DocumentApp.create(OCR_PREFIX + "check");   // proves Docs access, then removed right away
+  Drive.Files.remove(doc.getId());
+  ui.alert("Photo reading is ready. ✓\nRemember to redeploy (Manage deployments → ✏️ → New version) if you haven't yet.");
 }
 
 // ============ Sheet menu: bulk import users ============

@@ -11,7 +11,7 @@ App: https://neliahg.github.io/tote-scanner/
 ## Sheet tabs (created automatically)
 | Tab | Columns |
 |---|---|
-| **Scans** | Barcode, Received, Scanned, Device, User, Latitude, Longitude, Accuracy (m), Map |
+| **Scans** | Barcode, Received, Scanned, Device, User, Latitude, Longitude, Accuracy (m), Map, Source (מצלמה / הקלדה / צילום ערימה) |
 | **Users** | Username, Name, Role, Active, Salt, Hash, Created |
 | **Sessions** | TokenHash, Username, Created, LastSeen, Device |
 
@@ -21,7 +21,8 @@ Passwords and login tokens are stored only as hashes. Don't edit the Salt / Hash
 1. In the sheet: **Extensions → Apps Script**, replace the code with `apps-script/Code.gs`, Save.
 2. **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy.**
    Editing the existing deployment keeps the same `/exec` URL (the one in `SCRIPT_URL` in `index.html`).
-3. **First admin:** reload the sheet → menu **Tote Scanner → Create admin user** (authorize on first run).
+3. **Photo reading (one time):** in the Apps Script editor, **Services → ➕ → Drive API → Add**. Then reload the sheet and run **Tote Scanner → Check photo reading setup** (approve the permissions it asks for), and redeploy as in step 2.
+4. **First admin:** reload the sheet → menu **Tote Scanner → Create admin user** (authorize on first run).
 
 ## Users
 - Sign in once per phone; the login is kept for 365 days.
@@ -38,6 +39,10 @@ Passwords and login tokens are stored only as hashes. Don't edit the Salt / Hash
 ## Scanning
 - Tap **התחל סריקה** to start the camera and location (a tap is required on iPhone).
 - If the wrong camera opens (front, or a blurry ultra-wide lens), tap **🔄 החלף מצלמה** under the camera until the right one shows. The phone remembers the choice. The button only appears on phones with more than one camera.
+- **Stack photo:** with the camera running, tap **📷 צילום ערימה** to photograph a whole stack. The numbers are read in the background (about 5–10 s) while scanning continues; tap **📷 תוצאות מוכנות** to review the list, untick anything wrong, and tap **שמור**. Only numbers of exactly 6 digits starting with 2, 3 or 4 are accepted. Totes already scanned in this session are unticked.
+  - The photo is taken inside the app, so it never goes to the phone's gallery, and it's dropped from memory after saving or cancelling.
+  - The server reads it with Google's text recognition by converting it into a temporary Google Doc in the script owner's Drive, which is deleted permanently (not to the trash) right after reading. Leftovers from interrupted requests are removed automatically after 5 minutes.
+  - Needs a connection at the time of the photo.
 - To type a code, tap **⌨ הקלדת ברקוד** under the camera; typed codes are always accepted, even if they repeat the last one.
 - A code is accepted only after the camera reads the exact same value 3 times in a row (stops misreads from blurry frames). Then a 1-second pause before the next code.
 - The same code twice in a row is ignored; a different code in between allows it again.

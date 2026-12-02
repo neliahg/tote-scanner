@@ -32,6 +32,16 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 #sync.error{color:#c00}
 #reader{width:320px;max-width:95vw;margin:auto}
 #reader video{width:100% !important;height:auto !important}
+#readerWrap{position:relative;width:320px;max-width:95vw;margin:auto}
+#readerWrap #reader{width:100%}
+/* Photo mode: whole-stack view, no single-barcode frame */
+#readerWrap.photo-mode{width:96vw;max-width:560px}
+#readerWrap.photo-mode #qr-shaded-region{display:none !important}
+#photoGuide{position:absolute;inset:4%;border:3px dashed rgba(255,255,255,.85);border-radius:8px;pointer-events:none;display:flex;align-items:flex-start;justify-content:center}
+#photoGuide span{background:rgba(0,0,0,.55);color:#fff;font-size:16px;padding:4px 10px;border-radius:0 0 6px 6px}
+#shutterBar{display:flex;gap:10px;justify-content:center;margin:12px auto 0;max-width:420px;padding:0 16px}
+#shutterBtn{flex:2;font-size:22px;padding:14px;background:#1565c0}
+#shutterCancel{flex:1;font-size:18px}
 #startBtn{margin:20px}
 #manualForm{display:flex;gap:8px;max-width:420px;margin:12px auto 0;padding:0 16px}
 #manualForm input{flex:1;text-align:center}
@@ -104,7 +114,14 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
   <div id="last">מוכן לסריקה</div>
   <div id="status"><span id="sync"></span></div>
   <button class="btn" id="startBtn">התחל סריקה</button>
-  <div id="reader"></div>
+  <div id="readerWrap">
+    <div id="reader"></div>
+    <div id="photoGuide" class="hidden"><span>כוונו לכל הערימה</span></div>
+  </div>
+  <div id="shutterBar" class="hidden">
+    <button class="btn" id="shutterBtn" type="button">📸 צלם</button>
+    <button class="btn secondary" id="shutterCancel" type="button">ביטול</button>
+  </div>
   <button class="btn photo-btn hidden" id="photoBtn" type="button">📷 צילום ערימה</button>
   <div id="photoStatus" class="hidden"></div>
   <button class="btn ready-btn hidden" id="photoReady" type="button"></button>
@@ -185,6 +202,7 @@ let queue = [];
 let sessionCodes = [];
 let lastScan = "", scanCooldown = false, count = 0, sending = false;
 let scanner = null, scanning = false;
+let photoMode = false;
 let geoWatch = null, lastFix = null;
 let audioCtx = null;
 
@@ -256,6 +274,7 @@ async function stopScanner(){
   if(geoWatch !== null){ navigator.geolocation.clearWatch(geoWatch); geoWatch = null }
   $("cameraBtn").classList.add("hidden");
   $("photoBtn").classList.add("hidden");
+  if(photoMode) setPhotoMode(false);
   $("startBtn").classList.remove("hidden");
   $("startBtn").disabled = false;
   $("startBtn").textContent = "התחל סריקה";
@@ -371,7 +390,7 @@ window.addEventListener("online", sendQueue);
 let candidate = "", candidateCount = 0, candidateTime = 0;
 
 function onScanSuccess(decodedText){
-  if(scanCooldown || !session) return;
+  if(scanCooldown || !session || photoMode) return;   // no barcode reads while aiming at a stack
   const now = Date.now();
   if(decodedText !== candidate || now - candidateTime > CONFIRM_WINDOW_MS){
     candidate = decodedText; candidateCount = 0;   // a different reading starts over
@@ -540,21 +559,36 @@ function blobToBase64(blob){
   });
 }
 
-$("photoBtn").addEventListener("click", async () => {
-  if(!scanning || !session) return;
-  const btn = $("photoBtn");
-  btn.disabled = true;
+// Photo mode: barcode reading paused, single-barcode frame hidden, bigger view
+function setPhotoMode(on){
+  photoMode = on;
+  candidate = ""; candidateCount = 0;          // forget half-confirmed barcode reads
+  $("readerWrap").classList.toggle("photo-mode", on);
+  $("photoGuide").classList.toggle("hidden", !on);
+  $("shutterBar").classList.toggle("hidden", !on);
+  $("photoBtn").classList.toggle("hidden", on || !scanning);
+  $("manualToggle").classList.toggle("hidden", on);
+  if(on){ setManual(false); $("manualToggle").classList.add("hidden"); $("readerWrap").scrollIntoView({ block: "start", behavior: "smooth" }) }
+}
+$("photoBtn").addEventListener("click", () => { if(scanning && session) setPhotoMode(true) });
+$("shutterCancel").addEventListener("click", () => setPhotoMode(false));
+
+$("shutterBtn").addEventListener("click", async () => {
+  if(!scanning || !session || !photoMode) return;
+  const btn = $("shutterBtn");
+  btn.disabled = true; btn.textContent = "מצלם...";
   try{
     const blob = await capturePhoto();
     $("flash").style.opacity = "0.8"; setTimeout(() => $("flash").style.opacity = "0", 120);
-    beep();
+    if(navigator.vibrate) navigator.vibrate(40);
     const job = { id: Date.now(), blob, url: URL.createObjectURL(blob), state: "reading" };
     photoJobs.push(job);
+    setPhotoMode(false);                        // back to normal scanning while it's read
     readPhoto(job);
   }catch(e){
     alert("לא ניתן לצלם. נסו שוב.");
   }finally{
-    btn.disabled = false;
+    btn.disabled = false; btn.textContent = "📸 צלם";
   }
 });
 

@@ -39,7 +39,7 @@ Passwords and login tokens are stored only as hashes. Don't edit the Salt / Hash
 ## Scanning
 - Tap **התחל סריקה** to start the camera and location (a tap is required on iPhone).
 - If the wrong camera opens (front, or a blurry ultra-wide lens), tap **🔄 החלף מצלמה** under the camera until the right one shows. The phone remembers the choice. The button only appears on phones with more than one camera.
-- **Stack photo:** with the camera running, tap **📷 צילום ערימה** to photograph a whole stack. The numbers are read in the background (about 5–10 s) while scanning continues; tap **📷 תוצאות מוכנות** to review the list, untick anything wrong, and tap **שמור**. Only numbers of exactly 6 digits starting with 2, 3 or 4 are accepted. Totes already scanned in this session are unticked.
+- **Stack photo:** with the camera running, tap **📷 צילום ערימה** to enter photo mode: barcode reading pauses (no beeps), the view widens, and **📸 צלם** takes the photo (**ביטול** goes back). The numbers are read in the background (about 5–10 s) while scanning continues; tap **📷 תוצאות מוכנות** to review the list, untick anything wrong, and tap **שמור**. Only numbers of exactly 6 digits starting with 2, 3 or 4 are accepted. Totes already scanned in this session are unticked.
   - The photo is taken inside the app, so it never goes to the phone's gallery, and it's dropped from memory after saving or cancelling.
   - The server reads it with Google's text recognition by converting it into a temporary Google Doc in the script owner's Drive, which is deleted permanently (not to the trash) right after reading. Leftovers from interrupted requests are removed automatically after 5 minutes.
   - Needs a connection at the time of the photo.

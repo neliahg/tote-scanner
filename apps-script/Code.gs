@@ -14,7 +14,7 @@ var USER_HEADERS = ["Username", "Name", "Role", "Active", "Salt", "Hash", "Creat
 var SESSION_HEADERS = ["TokenHash", "Username", "Created", "LastSeen", "Device"];
 
 var SESSION_DAYS = 365;      // how long a phone stays signed in
-var MAX_FAILED_LOGINS = 5;   // then locked for 15 minutes
+var MAX_FAILED_LOGINS = 15;  // then locked for 15 minutes
 var HASH_ROUNDS = 500;
 
 // ============ Web app entry points ============

@@ -28,7 +28,7 @@ Passwords and login tokens are stored only as hashes. Don't edit the Salt / Hash
 - Sign in once per phone; the login is kept for 365 days.
 - Admins see a **משתמשים** button: add users, change display name or role (סורק / מנהל), reset passwords, deactivate.
 - Deactivating a user or resetting their password signs them out on every phone.
-- 5 wrong passwords lock that username for 15 minutes.
+- 15 wrong passwords lock that username for 15 minutes.
 - An admin can't remove their own admin role or deactivate themselves.
 - **Many users at once:** in the sheet, menu **Tote Scanner → Import users from the Import tab**. The first run creates an **Import** tab with columns Username, Name, Password, Role (user / admin, or סורק / מנהל). Paste the list, run the menu item again, and check the Result column.
   - An empty Password gives a new user a random 6-digit password, written into the row.

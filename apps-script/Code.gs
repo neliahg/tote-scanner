@@ -64,7 +64,7 @@ function doGet() {
 function login_(data) {
   var username = normUser_(data.username);
   var password = String(data.password || "");
-  if (!username || !password) return { ok: false, error: "יש להזין שם משתמש וסיסמה" };
+  if (!username || !password) return { ok: false, error: "יש להזין מספר עובד וסיסמה" };
 
   var cache = CacheService.getScriptCache();
   var failKey = "fail:" + username;
@@ -74,7 +74,7 @@ function login_(data) {
   var u = findUser_(username);
   if (!u || hash_(u.salt, password) !== u.hash) {
     cache.put(failKey, String(fails + 1), 900);
-    return { ok: false, error: "שם משתמש או סיסמה שגויים" };
+    return { ok: false, error: "מספר עובד או סיסמה שגויים" };
   }
   if (!u.active) return { ok: false, error: "המשתמש מושבת. פנו למנהל" };
   cache.remove(failKey);

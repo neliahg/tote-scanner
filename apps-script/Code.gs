@@ -220,7 +220,7 @@ function saveUser_(data) {
   var u = data.user || {};
   var username = normUser_(u.username);
   if (!/^[a-z0-9._-]{2,30}$/.test(username)) {
-    return { ok: false, error: "שם משתמש: 2–30 תווים, אותיות באנגלית, מספרים, . _ -" };
+    return { ok: false, error: "מספר עובד: 2–30 תווים (ספרות, או אותיות באנגלית)" };
   }
   var role = u.role === "admin" ? "admin" : "user";
   var active = u.active !== false;
@@ -291,7 +291,7 @@ function upsertUser_(username, name, role, active, password, mustBeNew) {
   var result = null;
   for (var i = 0; i < rows.length && !result; i++) {
     if (rows[i].values[0] !== username) continue;
-    if (mustBeNew) return { ok: false, error: "שם המשתמש כבר קיים" };
+    if (mustBeNew) return { ok: false, error: "מספר העובד כבר קיים" };
     var row = rows[i].row;
     sheet.getRange(row, 2, 1, 3).setValues([[name, role, active]]);
     if (password) {
@@ -508,7 +508,7 @@ function importUsers() {
       if (!username) {
         result = "";
       } else if (!/^[a-z0-9._-]{2,30}$/.test(username)) {
-        result = "✗ שם משתמש לא תקין (אנגלית, מספרים, . _ -)";
+        result = "✗ מספר עובד לא תקין";
       } else if (seen[username]) {
         result = "✗ מופיע פעמיים ברשימה";
       } else if (password && password.length < 4) {

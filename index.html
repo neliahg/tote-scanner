@@ -4,6 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>סורק ארקליות</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#1e1e1e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ארקליות">
 <!-- Pinned version so a library update can't break the app -->
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <style>
@@ -65,6 +72,11 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 .user-card .actions .btn{font-size:16px;padding:9px 18px}
 .saved{color:#1e7e34;font-size:14px}
 
+/* Home-screen shortcut */
+.install-btn{display:block;margin:18px auto;background:none;border:2px solid #1e7e34;color:#1e7e34;border-radius:8px;font-size:17px;font-weight:bold;padding:10px 18px}
+#iosHelp ol{margin:10px 0;padding-inline-start:24px;font-size:19px;line-height:1.6}
+#iosHelp .share{display:inline-block;vertical-align:-4px}
+
 /* Stack photo */
 .photo-btn{display:block;margin:14px auto 0;background:#1565c0}
 .ready-btn{display:block;margin:10px auto 0;background:#b36b00;font-size:17px;padding:10px 18px}
@@ -106,6 +118,7 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
     <div class="error" id="loginError"></div>
     <button class="btn" id="loginBtn" type="submit" style="width:100%;margin-top:6px">כניסה</button>
   </form>
+  <button class="install-btn hidden" type="button" data-install>📲 שמור קיצור דרך בדף הבית</button>
 </section>
 
 <!-- ===== Scanner ===== -->
@@ -133,6 +146,7 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
     <button class="btn secondary" id="manualClose" type="button" aria-label="סגור">✕</button>
   </form>
   <div id="log"></div>
+  <button class="install-btn hidden" type="button" data-install>📲 שמור קיצור דרך בדף הבית</button>
 </section>
 
 <!-- ===== Admin ===== -->
@@ -169,6 +183,18 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
       <button class="btn" id="reviewRetry" type="button">נסה שוב</button>
       <button class="btn secondary" id="reviewCancel" type="button">ביטול</button>
     </div>
+  </div>
+</div>
+<div id="iosHelp" class="overlay hidden" role="dialog" aria-modal="true">
+  <div class="sheet">
+    <h2>שמירה בדף הבית</h2>
+    <ol>
+      <li>לוחצים על כפתור השיתוף <svg class="share" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1565c0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="שיתוף" role="img"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg> בתחתית ספארי (או למעלה באייפד)</li>
+      <li>גוללים ובוחרים <b>„הוסף למסך הבית”</b></li>
+      <li>לוחצים <b>„הוסף”</b></li>
+    </ol>
+    <p id="iosNote" style="font-size:15px;color:#666;margin:6px 0 0">באייפון זה עובד רק מספארי. בפעם הראשונה מהאייקון צריך להתחבר שוב.</p>
+    <div class="review-actions"><button class="btn" id="iosHelpClose" type="button">הבנתי</button></div>
   </div>
 </div>
 <div id="flash"></div>
@@ -703,6 +729,33 @@ function clearPhotoJobs(){
   $("review").classList.add("hidden");
   updatePhotoStatus();
 }
+
+// ===== Home-screen shortcut =====
+// Android/Chrome: the browser's own install prompt. iPhone: step-by-step instructions
+// (Apple doesn't let a site open that prompt). Hidden once the app runs from the home screen.
+let installPrompt = null;
+const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+function updateInstallButtons(){
+  const show = !isStandalone() && (installPrompt || isIOS());
+  document.querySelectorAll("[data-install]").forEach(b => b.classList.toggle("hidden", !show));
+}
+window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installPrompt = e; updateInstallButtons() });
+window.addEventListener("appinstalled", () => { installPrompt = null; updateInstallButtons() });
+document.querySelectorAll("[data-install]").forEach(b => b.addEventListener("click", async () => {
+  if(installPrompt){
+    installPrompt.prompt();
+    try{ await installPrompt.userChoice }catch(e){}
+    installPrompt = null;            // a prompt can be used once
+    updateInstallButtons();
+  }else if(isIOS()){
+    $("iosHelp").classList.remove("hidden");
+  }
+}));
+$("iosHelpClose").addEventListener("click", () => $("iosHelp").classList.add("hidden"));
+if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js").catch(() => {}) }
+updateInstallButtons();
 
 // ===== Admin: manage users =====
 $("adminBtn").addEventListener("click", async () => {

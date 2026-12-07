@@ -6,6 +6,7 @@ App: https://neliahg.github.io/tote-scanner/
 
 ## Files
 - `index.html`: the app (login, scanner, user management)
+- `manifest.webmanifest`, `sw.js`, `icons/`: let phones save the app to the home screen
 - `apps-script/Code.gs`: the Google Apps Script backend that writes to the sheet
 
 ## Sheet tabs (created automatically)
@@ -35,6 +36,14 @@ Passwords and login tokens are stored only as hashes. Don't edit the Salt / Hash
   - Existing usernames are updated; empty Password / Name / Role cells keep their current values.
   - After handing out the passwords, delete them from the Import tab.
 - Manage users in the app, not by typing in the Users tab: the script caches users and logins for 10 minutes, so direct edits to the tab can take up to 10 minutes to apply.
+
+## Home-screen shortcut
+- **📲 שמור קיצור דרך בדף הבית** appears on the login and scan screens.
+  - Android (Chrome): opens the phone's own install prompt; the app then opens full screen from its icon.
+  - iPhone: Apple doesn't allow a site to open that prompt, so the button shows the steps: Share → „הוסף למסך הבית” → „הוסף” (Safari only).
+  - Hidden when the app is already opened from the home screen.
+- On iPhone, the home-screen app keeps its own login, so users sign in once more there.
+- `sw.js` caches nothing, so the home-screen app always loads the latest version.
 
 ## Scanning
 - Tap **התחל סריקה** to start the camera and location (a tap is required on iPhone).

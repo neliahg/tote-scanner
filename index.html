@@ -38,7 +38,7 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 #sync.pending{color:#b36b00}
 #sync.error{color:#c00}
 #reader{width:320px;max-width:95vw;margin:auto}
-#reader video{width:100% !important;height:auto !important}
+#reader video{max-width:100%}
 #readerWrap{position:relative;width:320px;max-width:95vw;margin:auto}
 #readerWrap #reader{width:100%}
 /* Photo mode: whole-stack view, no single-barcode frame */
@@ -71,6 +71,11 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 .user-card .actions{margin-top:12px;display:flex;gap:8px;align-items:center}
 .user-card .actions .btn{font-size:16px;padding:9px 18px}
 .saved{color:#1e7e34;font-size:14px}
+
+/* Camera trouble sheet */
+#camHelp .tech{direction:ltr;text-align:left;font-size:12px;color:#666;background:#f3f3f3;border-radius:6px;padding:6px 8px;margin:8px 0;word-break:break-word}
+#camHelp .alt{display:flex;gap:8px;margin-top:10px}
+#camHelp .alt .btn{flex:1;font-size:17px;padding:12px 8px;background:#1565c0}
 
 /* Home-screen shortcut */
 .install-btn{display:block;margin:18px auto;background:none;border:2px solid #1e7e34;color:#1e7e34;border-radius:8px;font-size:17px;font-weight:bold;padding:10px 18px}
@@ -139,7 +144,11 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
   <div id="photoStatus" class="hidden"></div>
   <button class="btn ready-btn hidden" id="photoReady" type="button"></button>
   <button class="link-btn hidden" id="cameraBtn" type="button">🔄 החלף מצלמה</button>
+  <button class="link-btn hidden" id="camTrouble" type="button">📷 המצלמה לא נפתחת?</button>
   <button class="link-btn" id="manualToggle" type="button">⌨ הקלדת ברקוד</button>
+  <input type="file" id="nativeSingle" accept="image/*" capture="environment" hidden>
+  <input type="file" id="nativeStack" accept="image/*" capture="environment" hidden>
+  <div id="fileReader" hidden></div>
   <form id="manualForm" class="hidden">
     <input id="manualCode" placeholder="הקלדת ברקוד" dir="ltr" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done">
     <button class="btn" type="submit">הוסף</button>
@@ -197,6 +206,22 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
     <div class="review-actions"><button class="btn" id="iosHelpClose" type="button">הבנתי</button></div>
   </div>
 </div>
+<div id="camHelp" class="overlay hidden" role="dialog" aria-modal="true">
+  <div class="sheet">
+    <h2 id="camHelpTitle">לא ניתן לפתוח את המצלמה</h2>
+    <p id="camHelpText" style="font-size:18px;line-height:1.5;margin:6px 0"></p>
+    <div class="tech hidden" id="camHelpTech"></div>
+    <p style="font-size:17px;margin:12px 0 0"><b>אפשר לצלם עם מצלמת הטלפון:</b></p>
+    <div class="alt">
+      <button class="btn" type="button" id="camAltSingle">📷 צילום ברקוד</button>
+      <button class="btn" type="button" id="camAltStack">📷 צילום ערימה</button>
+    </div>
+    <div class="review-actions">
+      <button class="btn" id="camRetry" type="button">נסה שוב</button>
+      <button class="btn secondary" id="camHelpClose" type="button">סגירה</button>
+    </div>
+  </div>
+</div>
 <div id="flash"></div>
 
 <script>
@@ -210,9 +235,13 @@ const SCAN_FPS = 10;            // camera frames checked per second
 const RETRY_MS = 10000;         // how often to retry unsent scans
 const GEO_MAX_AGE_MS = 120000;  // a location older than this isn't attached to a scan
 const SESSION_KEY = "toteScanner.session";
+const LAST_USER_KEY = "toteScanner.lastUser";  // pre-filled on the login screen
 const CAMERA_KEY = "toteScanner.camera";     // camera chosen with "החלף מצלמה" on this phone
 const DEVICE_KEY = "toteScanner.device";
 const QUEUE_PREFIX = "toteScanner.queue.";   // one queue per user
+
+function isStandalone(){ return window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true }
+function isIOS(){ return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) }
 
 // ===== Safe storage =====
 function load(key, fallback){ try{ const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback }catch(e){ return fallback } }
@@ -250,13 +279,24 @@ async function api(action, payload = {}, timeoutMs = 0){
     if(timer) clearTimeout(timer);
   }
   const data = await res.json();
-  if(data.auth === false) throw new AuthError("auth");
+  if(data.auth === false) throw new AuthError(data.reason || "auth");
   return data;
+}
+
+// Reports problems to the Log tab in the sheet (camera errors etc.). Never throws.
+function logEvent(event, detail){
+  api("log", { event, detail: String(detail || "").slice(0, 500), ua: navigator.userAgent + (isStandalone() ? " [home-screen app]" : "") }).catch(() => {});
+}
+function errText(e){
+  if(!e) return "unknown";
+  if(typeof e === "string") return e;
+  return (e.name || "Error") + ": " + (e.message || String(e));
 }
 
 // ===== Screens =====
 function show(view){
   ["loginView","scanView","adminView"].forEach(v => $(v).classList.toggle("hidden", v !== view));
+  if(view === "loginView" && !$("loginUser").value) $("loginUser").value = load(LAST_USER_KEY, "") || "";
   const loggedIn = !!session;
   $("userBar").classList.toggle("hidden", !loggedIn);
   if(loggedIn){
@@ -271,6 +311,9 @@ function startApp(){
   queue.forEach(logScan);
   updateSyncStatus();
   show("scanView");
+  // iPhone: stack photo and the phone-camera option work even when the live camera doesn't
+  $("photoBtn").classList.toggle("hidden", !(isIOS() || scanning));
+  $("camTrouble").classList.toggle("hidden", !isIOS());
   sendQueue();
 }
 
@@ -285,6 +328,7 @@ $("loginForm").addEventListener("submit", async e => {
     if(!data.ok){ $("loginError").textContent = data.error || "שגיאה בכניסה"; return }
     session = { token: data.token, user: data.user };
     save(SESSION_KEY, session);
+    save(LAST_USER_KEY, data.user.username);
     $("loginPass").value = "";
     startApp();
   }catch(err){
@@ -299,7 +343,7 @@ async function stopScanner(){
   scanning = false;
   if(geoWatch !== null){ navigator.geolocation.clearWatch(geoWatch); geoWatch = null }
   $("cameraBtn").classList.add("hidden");
-  $("photoBtn").classList.add("hidden");
+  $("photoBtn").classList.toggle("hidden", !isIOS());   // iPhone: stack photo works without the live camera
   if(photoMode) setPhotoMode(false);
   $("startBtn").classList.remove("hidden");
   $("startBtn").disabled = false;
@@ -477,7 +521,9 @@ function addScan(decodedText, source = "camera", silent = false){
 }
 
 // A tap is required before the camera, sound and location can start (especially on iPhone)
-$("startBtn").addEventListener("click", async () => {
+$("startBtn").addEventListener("click", startScanning);
+
+async function startScanning(){
   const btn = $("startBtn");
   try{
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
@@ -485,25 +531,113 @@ $("startBtn").addEventListener("click", async () => {
   }catch(e){}
   btn.disabled = true;
   btn.textContent = "פותח מצלמה...";
-  if(geoWatch === null) startGeo();
-  // Use the phone's built-in barcode reader when available (more accurate on Android)
-  scanner = scanner || new Html5Qrcode("reader", { experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
   try{
-    const saved = load(CAMERA_KEY, null);
-    try{
-      // The camera picked earlier on this phone, otherwise the back camera
-      await openCamera(saved ? { deviceId: { exact: saved } } : { facingMode: "environment" });
-    }catch(e){
-      if(!saved) throw e;
-      remove(CAMERA_KEY);                     // saved camera is gone: fall back to the back camera
-      await openCamera({ facingMode: "environment" });
-    }
+    await startCamera();
     btn.classList.add("hidden");
     $("photoBtn").classList.remove("hidden");
-    setupCameraSwitch();
+    if(!isIOS()) setupCameraSwitch();          // iPhone picks the right lens by itself; switching causes errors there
+    if(geoWatch === null) startGeo();           // after the camera, so the two permission prompts don't collide
+    checkPicture();
   }catch(err){
-    stopScanner();
-    alert("לא ניתן לפתוח את המצלמה. יש לאשר גישה למצלמה ולנסות שוב.");
+    await stopScanner();
+    logEvent("camera_error", errText(err));
+    showCameraHelp(err);
+  }
+}
+
+// A brand-new scanner each attempt: after a failed start the old one can stay stuck
+async function freshScanner(){
+  if(scanner){
+    try{ if(scanning) await scanner.stop() }catch(e){}
+    try{ scanner.clear() }catch(e){}
+  }
+  scanning = false;
+  $("reader").innerHTML = "";
+  scanner = isIOS()
+    ? new Html5Qrcode("reader")
+    : new Html5Qrcode("reader", { experimentalFeatures: { useBarCodeDetectorIfSupported: true } });   // Android's own barcode reader
+}
+
+async function startCamera(){
+  const saved = isIOS() ? null : load(CAMERA_KEY, null);   // iPhone: always just "the back camera"
+  if(saved){
+    try{ await freshScanner(); await openCamera({ deviceId: { exact: saved } }); return }
+    catch(e){ remove(CAMERA_KEY) }                         // saved camera is gone: fall back below
+    await sleep(300);
+  }
+  await freshScanner();
+  await openCamera({ facingMode: "environment" });
+}
+
+// Some iPhones open the camera but show no picture: notice it and offer the phone's camera
+function checkPicture(){
+  setTimeout(() => {
+    if(!scanning) return;
+    const v = $("reader").querySelector("video");
+    if(v && v.videoWidth > 0 && v.readyState >= 2) return;
+    logEvent("camera_no_picture", v ? ("videoWidth=" + v.videoWidth + " readyState=" + v.readyState) : "no video element");
+    showCameraHelp(null, true);
+  }, 4000);
+}
+
+function showCameraHelp(err, noPicture){
+  const t = errText(err);
+  let title = "לא ניתן לפתוח את המצלמה", text = "נסו שוב.";
+  if(noPicture){
+    title = "המצלמה נפתחה בלי תמונה";
+    text = "נסו „נסה שוב”. אם זה חוזר – סגרו את האפליקציה לגמרי ופתחו מחדש.";
+  }else if(/NotAllowed|Permission|denied/i.test(t)){
+    text = "אין הרשאה למצלמה. באייפון: הגדרות ← Safari ← מצלמה ← „אפשר”, ואז „נסה שוב”.";
+  }else if(/NotReadable|TrackStart|Could not start|in use|transition/i.test(t)){
+    text = "המצלמה תפוסה. סגרו אפליקציות או לשוניות אחרות שמשתמשות במצלמה ונסו שוב. אם זה חוזר – סגרו את האפליקציה לגמרי ופתחו מחדש.";
+  }else if(/Overconstrained|NotFound|not found/i.test(t)){
+    text = "לא נמצאה מצלמה מתאימה. נסו שוב.";
+  }
+  $("camHelpTitle").textContent = title;
+  $("camHelpText").textContent = text;
+  $("camHelpTech").textContent = err ? t : "";
+  $("camHelpTech").classList.toggle("hidden", !err);
+  $("camHelp").classList.remove("hidden");
+}
+function hideCameraHelp(){ $("camHelp").classList.add("hidden") }
+$("camHelpClose").addEventListener("click", hideCameraHelp);
+$("camRetry").addEventListener("click", async () => { hideCameraHelp(); await stopScanner(); startScanning() });
+$("camTrouble").addEventListener("click", () => showCameraHelp(null, false));
+
+// ===== The phone's own camera (always works on iPhone) =====
+// iPhone doesn't save these pictures to the photo library.
+$("camAltSingle").addEventListener("click", () => { hideCameraHelp(); $("nativeSingle").click() });
+$("camAltStack").addEventListener("click", () => { hideCameraHelp(); $("nativeStack").click() });
+
+$("nativeSingle").addEventListener("change", async e => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if(!file || !session) return;
+  $("last").textContent = "קורא ברקוד...";
+  try{
+    const small = await toJpeg(file);
+    const code = await new Html5Qrcode("fileReader").scanFile(new File([small], "barcode.jpg", { type: "image/jpeg" }), false);
+    if(geoWatch === null) startGeo();
+    addScan(String(code).trim(), "camera");
+  }catch(err){
+    $("last").textContent = "מוכן לסריקה";
+    alert("לא נמצא ברקוד בתמונה. צלמו מקרוב יותר, או הקלידו את המספר.");
+  }
+});
+
+$("nativeStack").addEventListener("change", async e => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if(!file || !session) return;
+  try{
+    const blob = await toJpeg(file);
+    if(geoWatch === null) startGeo();
+    const job = { id: Date.now(), blob, url: URL.createObjectURL(blob), state: "reading" };
+    photoJobs.push(job);
+    readPhoto(job);
+  }catch(err){
+    logEvent("photo_error", errText(err));
+    alert("לא ניתן לקרוא את התמונה. נסו שוב.");
   }
 });
 
@@ -596,7 +730,11 @@ function setPhotoMode(on){
   $("manualToggle").classList.toggle("hidden", on);
   if(on){ setManual(false); $("manualToggle").classList.add("hidden"); $("readerWrap").scrollIntoView({ block: "start", behavior: "smooth" }) }
 }
-$("photoBtn").addEventListener("click", () => { if(scanning && session) setPhotoMode(true) });
+$("photoBtn").addEventListener("click", () => {
+  if(!session) return;
+  if(isIOS()) return $("nativeStack").click();   // iPhone: its own camera, full resolution
+  if(scanning) setPhotoMode(true);
+});
 $("shutterCancel").addEventListener("click", () => setPhotoMode(false));
 
 $("shutterBtn").addEventListener("click", async () => {
@@ -734,8 +872,6 @@ function clearPhotoJobs(){
 // Android/Chrome: the browser's own install prompt. iPhone: step-by-step instructions
 // (Apple doesn't let a site open that prompt). Hidden once the app runs from the home screen.
 let installPrompt = null;
-const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
 function updateInstallButtons(){
   const show = !isStandalone() && (installPrompt || isIOS());

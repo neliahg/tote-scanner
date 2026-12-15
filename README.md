@@ -37,6 +37,16 @@ Passwords and login tokens are stored only as hashes. Don't edit the Salt / Hash
   - After handing out the passwords, delete them from the Import tab.
 - Manage users in the app, not by typing in the Users tab: the script caches users and logins for 10 minutes, so direct edits to the tab can take up to 10 minutes to apply.
 
+## Log tab (troubleshooting)
+The script writes a row to a **Log** tab in the sheet when:
+- the server refuses a sign-in (`signed_out`, with the reason: `session_not_found`, `expired`, `user_not_found:…`, `inactive:…`);
+- a phone can't open the camera (`camera_error`, with the browser's error), or the camera opens with no picture (`camera_no_picture`).
+Each row has the user, device id and phone/browser, so iPhone problems can be told apart from Android ones.
+
+## iPhone
+- Stack photo (📷 צילום ערימה) uses the iPhone's own camera, works without the live scanner, and doesn't save to the photo library.
+- If the live camera won't open or shows no picture, a help sheet explains why and offers 📷 צילום ברקוד / 📷 צילום ערימה with the phone's camera. Also reachable from „📷 המצלמה לא נפתחת?”.
+
 ## Home-screen shortcut
 - **📲 שמור קיצור דרך בדף הבית** appears on the login and scan screens.
   - Android (Chrome): opens the phone's own install prompt; the app then opens full screen from its icon.

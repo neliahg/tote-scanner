@@ -12,6 +12,8 @@ var SESSIONS = "Sessions";
 var SCAN_HEADERS = ["Barcode", "Received", "Scanned", "Device", "User", "Latitude", "Longitude", "Accuracy (m)", "Map", "Source"];
 var USER_HEADERS = ["Username", "Name", "Role", "Active", "Salt", "Hash", "Created"];
 var SESSION_HEADERS = ["TokenHash", "Username", "Created", "LastSeen", "Device"];
+var LOG = "Log";
+var LOG_HEADERS = ["Time", "Event", "Detail", "User", "Device", "Phone / browser"];
 
 var SESSION_DAYS = 365;      // how long a phone stays signed in
 var MAX_FAILED_LOGINS = 15;  // then locked for 15 minutes
@@ -45,6 +47,7 @@ function doPost(e) {
       case "listUsers": return json_(listUsers_(data));
       case "saveUser":  return json_(saveUser_(data));
       case "ocr":       return json_(ocr_(data));
+      case "log":       return json_(log_(data));
       default:          return json_({ ok: false, error: "unknown action" });
     }
   } catch (err) {
@@ -82,7 +85,7 @@ function login_(data) {
   var token = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "");
   var now = new Date();
   var th = sha_(token);
-  sheet_(SESSIONS, SESSION_HEADERS).appendRow([th, username, now, now, String(data.device || "")]);
+  sheet_(SESSIONS, SESSION_HEADERS).appendRow(["'" + th, "'" + username, now, now, "'" + String(data.device || "")]);
   dirty_(SESSIONS);
   cacheSession_(th, username, now.getTime());
   return { ok: true, token: token, user: publicUser_(u) };
@@ -95,13 +98,13 @@ function logout_(data) {
 
 function me_(data) {
   var auth = auth_(data, true);
-  if (!auth) return { ok: false, auth: false };
+  if (!auth) return authFailed_(data);
   return { ok: true, user: publicUser_(auth.user) };
 }
 
 function scan_(data) {
   var auth = auth_(data);
-  if (!auth) return { ok: false, auth: false };
+  if (!auth) return authFailed_(data);
   if (!data.barcode) return { ok: false, error: "missing barcode" };
 
   // If the phone resends a scan after a dropped connection, don't add it twice
@@ -139,7 +142,7 @@ var TOTE_PATTERN = /(?:^|[^\d])([234]\d) (\d{2}) (\d{2})(?![\d])/g;
 
 function ocr_(data) {
   var auth = auth_(data);
-  if (!auth) return { ok: false, auth: false };
+  if (!auth) return authFailed_(data);
   if (!data.image) return { ok: false, error: "missing image" };
   if (typeof Drive === "undefined") return { ok: false, error: "קריאת תמונות לא הופעלה בשרת (Drive API)" };
 
@@ -193,7 +196,7 @@ function cleanupOcrLeftovers_() {
 
 function listUsers_(data) {
   var auth = auth_(data);
-  if (!auth) return { ok: false, auth: false };
+  if (!auth) return authFailed_(data);
   if (auth.user.role !== "admin") return { ok: false, error: "אין הרשאת מנהל" };
 
   var lastSeen = {};
@@ -214,7 +217,7 @@ function listUsers_(data) {
 
 function saveUser_(data) {
   var auth = auth_(data);
-  if (!auth) return { ok: false, auth: false };
+  if (!auth) return authFailed_(data);
   if (auth.user.role !== "admin") return { ok: false, error: "אין הרשאת מנהל" };
 
   var u = data.user || {};
@@ -236,10 +239,31 @@ function saveUser_(data) {
 
   // Disabling a user or resetting their password signs them out everywhere
   if (!active || password) {
-    deleteSessions_(function (row) { return row[1] === username; });
+    deleteSessions_(function (row) { return key_(row[1]) === key_(username); });
   }
   // Send the updated list back so the admin screen doesn't need a second request
   return listUsers_(data);
+}
+
+// ============ Log tab: why sign-ins fail, camera errors from phones ============
+
+function authFailed_(data) {
+  logRow_("signed_out", authFail_, "", data);
+  return { ok: false, auth: false, reason: authFail_ };
+}
+
+// Called by the app (camera errors etc.). Works without a session; text is capped.
+function log_(data) {
+  var auth = data.token ? auth_(data) : null;
+  logRow_(String(data.event || "app").slice(0, 40), String(data.detail || "").slice(0, 500), auth ? auth.user.username : "", data);
+  return { ok: true };
+}
+
+function logRow_(event, detail, user, data) {
+  try {
+    sheet_(LOG, LOG_HEADERS).appendRow([new Date(), "'" + event, "'" + detail, "'" + (user || ""),
+      "'" + String(data.device || "").slice(0, 40), "'" + String(data.ua || "").slice(0, 300)]);
+  } catch (e) {}
 }
 
 // ============ Users & sessions ============
@@ -254,7 +278,10 @@ function cacheSession_(tokenHash, username, createdMs) {
   CacheService.getScriptCache().put("sess:" + tokenHash, JSON.stringify({ u: username, c: createdMs }), CACHE_SECONDS);
 }
 
+var authFail_ = "";   // why the last auth_ call failed, for the Log tab
+
 function auth_(data, touch) {
+  authFail_ = "no_token";
   if (!data.token) return null;
   var th = sha_(data.token);
   var cache = CacheService.getScriptCache();
@@ -269,8 +296,8 @@ function auth_(data, touch) {
     for (var i = 0; i < rows.length; i++) {
       if (rows[i].values[0] === th) { found = rows[i]; break; }
     }
-    if (!found) return null;
-    username = found.values[1];
+    if (!found) { authFail_ = "session_not_found"; return null; }
+    username = key_(found.values[1]);
     created = found.values[2] instanceof Date ? found.values[2].getTime() : 0;
     if (touch) {
       sheet_(SESSIONS, SESSION_HEADERS).getRange(found.row, 4).setValue(new Date());
@@ -279,9 +306,11 @@ function auth_(data, touch) {
     cacheSession_(th, username, created);
   }
 
-  if (Date.now() - created > SESSION_DAYS * 86400000) return null;
+  if (Date.now() - created > SESSION_DAYS * 86400000) { authFail_ = "expired"; return null; }
   var user = findUser_(username);
-  if (!user || !user.active) return null;
+  if (!user) { authFail_ = "user_not_found:" + username; return null; }
+  if (!user.active) { authFail_ = "inactive:" + username; return null; }
+  authFail_ = "";
   return { user: user };
 }
 
@@ -290,20 +319,20 @@ function upsertUser_(username, name, role, active, password, mustBeNew) {
   var rows = readRows_(USERS, USER_HEADERS);   // fresh from the sheet: row numbers must be exact
   var result = null;
   for (var i = 0; i < rows.length && !result; i++) {
-    if (rows[i].values[0] !== username) continue;
+    if (key_(rows[i].values[0]) !== key_(username)) continue;
     if (mustBeNew) return { ok: false, error: "מספר העובד כבר קיים" };
     var row = rows[i].row;
-    sheet.getRange(row, 2, 1, 3).setValues([[name, role, active]]);
+    sheet.getRange(row, 2, 1, 3).setValues([["'" + name, role, active]]);
     if (password) {
       var salt = Utilities.getUuid();
-      sheet.getRange(row, 5, 1, 2).setValues([[salt, hash_(salt, password)]]);
+      sheet.getRange(row, 5, 1, 2).setValues([[salt, "'" + hash_(salt, password)]]);
     }
     result = { ok: true };
   }
   if (!result) {
     if (!password) return { ok: false, error: "למשתמש חדש חובה להגדיר סיסמה" };
     var s = Utilities.getUuid();
-    sheet.appendRow([username, name, role, active, s, hash_(s, password), new Date()]);
+    sheet.appendRow(["'" + username, "'" + name, role, active, s, "'" + hash_(s, password), new Date()]);
     result = { ok: true };
   }
   dirty_(USERS);
@@ -320,17 +349,21 @@ function allUsers_() {
   return users;
 }
 
+// Employee numbers like 80567 come back from Sheets as numbers: always compare as text
+function key_(v) { return String(v === null || v === undefined ? "" : v).trim().toLowerCase(); }
+
 function findUser_(username) {
+  var k = key_(username);
   var users = allUsers_();
   for (var i = 0; i < users.length; i++) {
-    if (users[i].username === username) return users[i];
+    if (key_(users[i].username) === k) return users[i];
   }
   return null;
 }
 
 function rowToUser_(v) {
   return {
-    username: String(v[0]),
+    username: key_(v[0]),
     name: String(v[1] || ""),
     role: v[2] === "admin" ? "admin" : "user",
     active: v[3] === true || String(v[3]).toUpperCase() === "TRUE",
@@ -527,7 +560,7 @@ function importUsers() {
         if (!r.ok) {
           result = "✗ " + r.error;
         } else {
-          if (existing && password) deleteSessions_(function (row) { return row[1] === username; });
+          if (existing && password) deleteSessions_(function (row) { return key_(row[1]) === key_(username); });
           result = existing ? (password ? "✓ עודכן + סיסמה חדשה" : "✓ עודכן") : "✓ נוצר";
         }
       }

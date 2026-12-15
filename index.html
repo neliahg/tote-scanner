@@ -559,7 +559,8 @@ async function freshScanner(){
 }
 
 async function startCamera(){
-  const saved = isIOS() ? null : load(CAMERA_KEY, null);   // iPhone: always just "the back camera"
+  if(isIOS()) return startCameraIOS();
+  const saved = load(CAMERA_KEY, null);
   if(saved){
     try{ await freshScanner(); await openCamera({ deviceId: { exact: saved } }); return }
     catch(e){ remove(CAMERA_KEY) }                         // saved camera is gone: fall back below
@@ -567,6 +568,20 @@ async function startCamera(){
   }
   await freshScanner();
   await openCamera({ facingMode: "environment" });
+}
+
+// iPhone: the same way the old app opened the camera (it worked there):
+// list the cameras, then open the back camera by its id
+async function startCameraIOS(){
+  let cams = [];
+  try{ cams = await Html5Qrcode.getCameras() }catch(e){ logEvent("camera_list_error", errText(e)) }
+  const back = cams.find(c => /back|rear|environment|אחורי/i.test(c.label || "")) || cams[0];
+  if(back){
+    try{ await freshScanner(); await openCamera(back.id); return }
+    catch(e){ logEvent("camera_error_by_id", errText(e) + " | " + (back.label || "")); await sleep(400) }
+  }
+  await freshScanner();
+  await openCamera({ facingMode: "environment" });       // last resort: "any back camera"
 }
 
 // Some iPhones open the camera but show no picture: notice it and offer the phone's camera

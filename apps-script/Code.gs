@@ -34,7 +34,7 @@ function doPost(e) {
 
   // Only actions that change rows need the lock, so a slow login doesn't hold up scans
   var lock = null;
-  if (data.action === "scan" || data.action === "saveUser" || data.action === "logout") {
+  if (data.action === "scan" || data.action === "scans" || data.action === "saveUser" || data.action === "logout") {
     lock = LockService.getScriptLock();
     lock.waitLock(15000);
   }
@@ -44,6 +44,7 @@ function doPost(e) {
       case "logout":    return json_(logout_(data));
       case "me":        return json_(me_(data));
       case "scan":      return json_(scan_(data));
+      case "scans":     return json_(scans_(data));
       case "listUsers": return json_(listUsers_(data));
       case "saveUser":  return json_(saveUser_(data));
       case "ocr":       return json_(ocr_(data));
@@ -102,32 +103,98 @@ function me_(data) {
   return { ok: true, user: publicUser_(auth.user) };
 }
 
+// One scan per request (phones still running the older app version)
 function scan_(data) {
   var auth = auth_(data);
   if (!auth) return authFailed_(data);
   if (!data.barcode) return { ok: false, error: "missing barcode" };
+  var added = saveScans_([data], auth.user.username, data.device);
+  return added ? { ok: true } : { ok: true, duplicate: true };
+}
 
-  // If the phone resends a scan after a dropped connection, don't add it twice
+// A whole stack in one request
+function scans_(data) {
+  var auth = auth_(data);
+  if (!auth) return authFailed_(data);
+  if (!Array.isArray(data.items)) return { ok: false, error: "missing items" };
+  if (data.items.length > MAX_BATCH) return { ok: false, error: "too many items" };
+  var items = data.items.filter(function (it) { return it && it.barcode; });
+  return { ok: true, added: saveScans_(items, auth.user.username, data.device) };
+}
+
+var MAX_BATCH = 200;
+var RESEND_CHECK_MS = 5 * 60000;   // scans older than this are also looked up in the sheet
+
+// Adds the scans that aren't in the sheet yet and returns how many were added.
+// Runs under the script lock (see doPost).
+function saveScans_(items, username, device) {
+  if (!items.length) return 0;
   var cache = CacheService.getScriptCache();
-  if (data.id && cache.get("scan:" + data.id)) return { ok: true, duplicate: true };
+  var cacheKeys = items.filter(function (it) { return it.id; }).map(function (it) { return "scan:" + it.id; });
+  var known = cacheKeys.length ? cache.getAll(cacheKeys) : {};
+  var sheet = sheet_(SCANS, SCAN_HEADERS);
+  var now = new Date();
 
-  var lat = num_(data.lat), lng = num_(data.lng), acc = num_(data.acc);
-  var hasLoc = lat !== "" && lng !== "";
-  sheet_(SCANS, SCAN_HEADERS).appendRow([
-    "'" + data.barcode,                               // apostrophe keeps leading zeros
-    new Date(),                                       // time received
-    data.scannedAt ? new Date(data.scannedAt) : "",   // time scanned on the phone
-    data.device || "",
-    auth.user.username,
-    lat,
-    lng,
-    acc === "" ? "" : Math.round(acc),
-    hasLoc ? "https://maps.google.com/?q=" + lat + "," + lng : "",
-    { camera: "מצלמה", manual: "הקלדה", photo: "צילום ערימה" }[data.source] || ""
-  ]);
+  // A phone can resend a scan days later, if the app was closed before the answer
+  // arrived. The cache forgets after 6 hours, so older scans are checked in the sheet.
+  var times = items.map(function (it) { return it.scannedAt ? new Date(it.scannedAt).getTime() : NaN; });
+  var old = times.filter(function (t) { return t < now.getTime() - RESEND_CHECK_MS; });
+  var inSheet = old.length ? savedSince_(sheet, Math.min.apply(null, old)) : {};
 
-  if (data.id) cache.put("scan:" + data.id, "1", 21600); // remember for 6 hours
-  return { ok: true };
+  var seen = {}, rows = [];
+  items.forEach(function (it, i) {
+    var key = scanKey_(it.barcode, times[i], username);
+    if ((it.id && known["scan:" + it.id]) || (key && (inSheet[key] || seen[key]))) return;
+    if (key) seen[key] = true;
+    var lat = num_(it.lat), lng = num_(it.lng), acc = num_(it.acc);
+    var hasLoc = lat !== "" && lng !== "";
+    rows.push([
+      "'" + it.barcode,                                 // apostrophe keeps leading zeros
+      now,                                              // time received
+      isNaN(times[i]) ? "" : new Date(times[i]),        // time scanned on the phone
+      device || "",
+      username,
+      lat,
+      lng,
+      acc === "" ? "" : Math.round(acc),
+      hasLoc ? "https://maps.google.com/?q=" + lat + "," + lng : "",
+      { camera: "מצלמה", manual: "הקלדה", photo: "צילום ערימה" }[it.source] || ""
+    ]);
+  });
+
+  if (rows.length) {
+    var first = sheet.getLastRow() + 1;
+    var missing = first + rows.length - 1 - sheet.getMaxRows();
+    if (missing > 0) sheet.insertRowsAfter(sheet.getMaxRows(), missing);
+    sheet.getRange(first, 1, rows.length, SCAN_HEADERS.length).setValues(rows);
+    SpreadsheetApp.flush();   // written before the lock is released, so the next phone gets the next free row
+  }
+  var remember = {};
+  cacheKeys.forEach(function (k) { remember[k] = "1"; });
+  if (cacheKeys.length) cache.putAll(remember, 21600);   // 6 hours
+  return rows.length;
+}
+
+// Same tote, same second, same user = the same scan
+function scanKey_(barcode, time, username) {
+  return isNaN(time) ? "" : String(barcode).trim() + "|" + Math.round(time / 1000) + "|" + key_(username);
+}
+
+// Scans already in the sheet that were received after the given time.
+// Rows are in order of arrival, so it reads from the bottom up and stops when it is far enough back.
+function savedSince_(sheet, since) {
+  var out = {}, stop = since - 86400000;   // one day of slack for phones with a wrong clock
+  var last = sheet.getLastRow(), CHUNK = 1000;
+  while (last >= 2) {
+    var first = Math.max(2, last - CHUNK + 1);
+    var values = sheet.getRange(first, 1, last - first + 1, 5).getValues();
+    values.forEach(function (v) {
+      if (v[2] instanceof Date) out[scanKey_(v[0], v[2].getTime(), v[4])] = true;
+    });
+    if (values[0][1] instanceof Date && values[0][1].getTime() < stop) break;
+    last = first - 1;
+  }
+  return out;
 }
 
 // ============ Reading tote numbers from a photo of a stack ============

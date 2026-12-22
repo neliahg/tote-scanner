@@ -65,6 +65,8 @@ Each row has the user, device id and phone/browser, so iPhone problems can be to
 - To type a code, tap **⌨ הקלדת ברקוד** under the camera; typed codes are always accepted, even if they repeat the last one.
 - A code is accepted only after the camera reads the exact same value 3 times in a row (stops misreads from blurry frames). Then a 1-second pause before the next code.
 - The same code twice in a row is ignored; a different code in between allows it again.
-- Without a connection, scans wait on the phone (⏳) and are sent automatically when it returns (✓).
+- Waiting scans are sent together in one request, so a full stack takes seconds. Leaving the app sends whatever is left; opening it again continues right away.
+- A colored line shows the state: yellow = still sending, red = not sent, green = all sent.
+- Without a connection, scans wait on the phone (⏳) and are sent when the app is open and the connection returns (✓). A scan sent twice is saved once (same tote, second and user).
   Unsent scans belong to the user who scanned them, and are sent the next time that user is signed in on that phone.
 - Location is attached when the phone has a fix from the last 2 minutes. Indoors, accuracy is typically 10–50 m.

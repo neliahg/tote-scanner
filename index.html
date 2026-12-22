@@ -35,8 +35,12 @@ input[type=checkbox]{width:auto;transform:scale(1.4);margin-inline-start:6px}
 #counter{font-size:50px;font-weight:bold;margin:10px}
 #last{font-size:28px;margin:10px;color:#333;min-height:34px;word-break:break-all}
 #status{font-size:14px;color:#666;margin:4px;display:flex;justify-content:center;gap:14px;flex-wrap:wrap}
-#sync.pending{color:#b36b00}
-#sync.error{color:#c00}
+#sync{font-size:18px;font-weight:bold;line-height:1.35;padding:10px 14px;border-radius:8px;width:100%;max-width:420px;box-sizing:border-box}
+#sync:empty{display:none}
+#status{position:sticky;top:0;z-index:5;padding:0 16px}
+#sync.pending{background:#fff3cd;color:#7a4b00}
+#sync.error{background:#fdecea;color:#b00020}
+#sync.done{background:#e6f4ea;color:#1e6b2e}
 #reader{width:320px;max-width:95vw;margin:auto}
 #reader video{max-width:100%}
 #readerWrap{position:relative;width:320px;max-width:95vw;margin:auto}
@@ -233,6 +237,8 @@ const CONFIRM_READS = 3;        // identical camera reads needed to accept a cod
 const CONFIRM_WINDOW_MS = 1500; // ...each within this time of the previous one
 const SCAN_FPS = 10;            // camera frames checked per second
 const RETRY_MS = 10000;         // how often to retry unsent scans
+const BATCH_SIZE = 100;         // scans per request (the server accepts up to 200)
+const SEND_TIMEOUT_MS = 45000;  // give up on a request and try again
 const GEO_MAX_AGE_MS = 120000;  // a location older than this isn't attached to a scan
 const SESSION_KEY = "toteScanner.session";
 const LAST_USER_KEY = "toteScanner.lastUser";  // pre-filled on the login screen
@@ -263,7 +269,7 @@ let audioCtx = null;
 
 // ===== Server calls =====
 class AuthError extends Error {}
-async function api(action, payload = {}, timeoutMs = 0){
+async function api(action, payload = {}, timeoutMs = 0, keepalive = false){
   // text/plain avoids a CORS preflight, which Apps Script doesn't support
   const ctrl = timeoutMs ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
@@ -273,7 +279,8 @@ async function api(action, payload = {}, timeoutMs = 0){
       method:"POST",
       headers:{ "Content-Type":"text/plain;charset=utf-8" },
       body: JSON.stringify(Object.assign({ action, token: session && session.token, device: deviceId }, payload)),
-      signal: ctrl ? ctrl.signal : undefined
+      signal: ctrl ? ctrl.signal : undefined,
+      keepalive   // the phone finishes sending even if the app is closed right after
     });
   }finally{
     if(timer) clearTimeout(timer);
@@ -357,7 +364,7 @@ function endSession(message){
   setManual(false);
   session = null;
   remove(SESSION_KEY);
-  queue = [];
+  queue = []; sentSomething = false;
   count = 0; lastScan = "";
   $("counter").textContent = "0";
   $("last").textContent = "מוכן לסריקה";
@@ -420,38 +427,91 @@ function markRow(id, state){
   const row = $("s-" + id);
   if(row){ const st = row.querySelector(".st"); st.textContent = st.textContent.replace(/[⏳✓⚠]/, statusText[state]) }
 }
+let sentSomething = false;   // "all sent" is shown only after something was sent
+function scansText(n){ return n === 1 ? "סריקה אחת" : n + " סריקות" }
 function updateSyncStatus(errorMsg){
-  const el = $("sync");
-  if(errorMsg){ el.className = "error"; el.textContent = errorMsg + " — ממתינים: " + queue.length; return }
-  if(queue.length){ el.className = "pending"; el.textContent = "ממתינים לשליחה: " + queue.length }
-  else { el.className = ""; el.textContent = "✓ הכל נשמר" }
+  const el = $("sync"), n = queue.length;
+  if(n && errorMsg){
+    el.className = "error";
+    el.textContent = "⚠ " + errorMsg + ". ממתינות לשליחה: " + scansText(n) + ". השאירו את האפליקציה פתוחה";
+  }else if(n){
+    el.className = "pending";
+    el.textContent = "⏳ שולח " + scansText(n) + "... לא לסגור את האפליקציה";
+  }else{
+    el.className = sentSomething ? "done" : "";
+    el.textContent = sentSomething ? "✓ כל הסריקות נשלחו" : "";
+  }
 }
 
 // ===== Send scans to the sheet =====
-async function sendQueue(){
-  if(sending || !session || !queue.length) return;
-  sending = true;
+// All waiting scans go in one request. A scan leaves the phone's list only after the
+// server confirms it; if the answer is lost it is sent again, and the server skips it.
+const inFlight = new Set();   // ids being sent right now
+let serverTakesBatches = true;
+
+function waitingItems(){ return queue.filter(i => !inFlight.has(i.id)) }
+
+async function sendBatch(items){
   const owner = session.user.username;
+  items.forEach(i => inFlight.add(i.id));
   try{
-    while(queue.length && session && session.user.username === owner){
-      const item = queue[0];
-      const data = await api("scan", item);
-      if(!data.ok) throw new Error(data.error || "server");
-      queue.shift();
-      save(QUEUE_PREFIX + owner, queue);
-      markRow(item.id, "sent");
+    let sent = items, data = null;
+    if(serverTakesBatches){
+      data = await api("scans", { items }, SEND_TIMEOUT_MS, true);
+      if(!data.ok && data.error === "unknown action") serverTakesBatches = false;   // server not updated yet
     }
-    updateSyncStatus();
+    if(!serverTakesBatches){
+      sent = items.slice(0, 1);
+      data = await api("scan", sent[0], SEND_TIMEOUT_MS, true);
+    }
+    if(!data.ok) throw new Error(data.error || "server");
+
+    const ids = new Set(sent.map(i => i.id));
+    const mine = session && session.user.username === owner;
+    // After a sign-out the rest of the list stays on the phone for this user
+    const left = (mine ? queue : load(QUEUE_PREFIX + owner, [])).filter(i => !ids.has(i.id));
+    save(QUEUE_PREFIX + owner, left);
+    if(mine){ queue = left; sentSomething = true; ids.forEach(id => markRow(id, "sent")) }
+  }finally{
+    items.forEach(i => inFlight.delete(i.id));
+  }
+}
+
+function sendFailed(err, token){
+  if(!session || session.token !== token) return;   // signed out meanwhile
+  if(err instanceof AuthError){ onAuthLost(); return }
+  waitingItems().forEach(i => markRow(i.id, "error"));
+  updateSyncStatus(navigator.onLine ? "שגיאה בשליחה" : "אין חיבור לרשת");
+}
+
+async function sendQueue(){
+  if(sending || !session) return;
+  sending = true;
+  const token = session.token;
+  try{
+    while(session && session.token === token && waitingItems().length){
+      updateSyncStatus();
+      await sendBatch(waitingItems().slice(0, BATCH_SIZE));
+    }
+    if(session && session.token === token) updateSyncStatus();
   }catch(err){
-    if(err instanceof AuthError){ onAuthLost(); return }
-    if(queue[0]) markRow(queue[0].id, "error");
-    updateSyncStatus(navigator.onLine ? "שגיאה בשליחה" : "אין חיבור לרשת");
+    sendFailed(err, token);
   }finally{
     sending = false;
   }
 }
 setInterval(sendQueue, RETRY_MS);
 window.addEventListener("online", sendQueue);
+
+// Leaving the app: send at once whatever isn't on its way yet. Coming back: continue right away.
+function onLeave(){
+  if(!session || !serverTakesBatches) return;
+  const items = waitingItems().slice(0, BATCH_SIZE), token = session.token;
+  if(items.length) sendBatch(items).then(() => { if(session && session.token === token) updateSyncStatus() }, err => sendFailed(err, token));
+}
+document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" ? onLeave() : sendQueue());
+window.addEventListener("pagehide", onLeave);
+window.addEventListener("pageshow", sendQueue);
 
 // ===== Scanning =====
 // A code is accepted only after the camera reads the exact same value
@@ -496,7 +556,7 @@ $("manualForm").addEventListener("submit", e => {
   input.focus();
 });
 
-function addScan(decodedText, source = "camera", silent = false){
+function addScan(decodedText, source = "camera", silent = false){   // silent: part of a stack, sent together at the end
   lastScan = decodedText;
   sessionCodes.push(decodedText);
   count++;
@@ -517,7 +577,7 @@ function addScan(decodedText, source = "camera", silent = false){
   save(QUEUE_PREFIX + session.user.username, queue);
   logScan(item);
   updateSyncStatus();
-  sendQueue();
+  if(!silent) sendQueue();
 }
 
 // A tap is required before the camera, sound and location can start (especially on iPhone)
@@ -860,6 +920,7 @@ function closeReview(){
 $("reviewSave").addEventListener("click", () => {
   const codes = [...$("reviewList").querySelectorAll("input:checked")].map(c => c.value);
   codes.forEach(c => addScan(c, "photo", true));
+  sendQueue();   // the whole stack in one request
   if(codes.length) beep();
   closeReview();
 });
